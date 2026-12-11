@@ -14,12 +14,16 @@ const teekConfig = defineTeekConfig({
 export default defineConfig({
   title: "ShardVeil",
   description:
-    "零知识端到端 S3 隐蔽加密通信协议：U5SV1 双层 AEAD、AONT、混合字典、条带交错、8真4诱饵、Reed-Solomon 多云容灾与五魔术头 .idex 原子指针。",
+    "面向多云 S3 的零知识端到端隐蔽加密通信协议：U5SV1 双层 AEAD、AONT、混合字典、8真4诱饵、Reed-Solomon 多云容灾、动态 AIMD 速率控制与五魔术头 .idex 原子指针。",
   lang: "zh-CN",
   appearance: "dark",
   base: "/shardveil/",
   lastUpdated: true,
   cleanUrls: true,
+  head: [
+    ["link", { rel: "icon", type: "image/svg+xml", href: "/shardveil/favicon.svg" }],
+    ["meta", { name: "theme-color", content: "#070b12" }],
+  ],
   extends: teekConfig,
   markdown: {
     config(md) {
@@ -36,6 +40,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
+    logo: "/logo.svg",
     siteTitle: "ShardVeil",
     nav,
     sidebar,

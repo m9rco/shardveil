@@ -7,6 +7,7 @@ const siteRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(siteRoot, "..");
 const docsOutDir = path.join(siteRoot, "docs", "guide");
 const generatedDir = path.join(siteRoot, "docs", ".vitepress", "generated");
+const publicDir = path.join(siteRoot, "docs", "public");
 
 const SECTIONS = [
   {
@@ -16,7 +17,13 @@ const SECTIONS = [
         src: "docs/QUICKSTART.md",
         slug: "quickstart",
         title: "快速开始与一键安装",
-        description: "macOS / Linux / Windows 一键安装、默认 Shell 补全、配对与 TCP 隧道上手",
+        description: "默认多云 S3 上手、一键安装、默认 Shell 补全、配对与 TCP-over-S3 隧道",
+      },
+      {
+        src: "docs/MODES_AND_RATE_CONTROL.md",
+        slug: "modes-and-rate-control",
+        title: "模式选择与动态速率/成本控制",
+        description: "ghost / balanced / resilient / turbo 安全与性能取舍、AIMD 动态防限流与 60s 流量护栏",
       },
       {
         src: "docs/CLI_REFERENCE.md",
@@ -33,7 +40,7 @@ const SECTIONS = [
         src: "docs/ARCHITECTURE.md",
         slug: "architecture",
         title: "系统架构与威胁模型",
-        description: "零知识 S3 中继架构、抗截获/抗回滚/抗流量分析威胁模型与生产部署拓扑",
+        description: "零知识多云 S3 架构、抗截获/抗回滚/抗流量分析威胁模型与部署拓扑",
       },
       {
         src: "docs/PROTOCOL.md",
@@ -50,13 +57,13 @@ const SECTIONS = [
     ],
   },
   {
-    group: "服务端与部署",
+    group: "可选附加组件",
     items: [
       {
         src: "docs/S3_SERVER.md",
         slug: "s3-server",
-        title: "shardveil-s3 协议服务端",
-        description: "完整 S3 REST API 清单、AWS SigV4、原子 CAS、Multipart、TTL 清理与生产部署",
+        title: "可选自建 shardveil-s3 服务端",
+        description: "完整 S3 REST API 清单、AWS SigV4、原子 CAS、Multipart、TTL 清理与私有部署",
       },
     ],
   },
@@ -73,8 +80,16 @@ for (const section of SECTIONS) {
 
 fs.mkdirSync(docsOutDir, { recursive: true });
 fs.mkdirSync(generatedDir, { recursive: true });
+fs.mkdirSync(publicDir, { recursive: true });
 
-// Clean stale generated markdown files in site/docs/guide/
+// Sync brand SVG logo into VitePress public assets as both logo.svg and favicon.svg
+const brandLogoSrc = path.join(repoRoot, "assets", "logo.svg");
+if (fs.existsSync(brandLogoSrc)) {
+  const logoSvg = fs.readFileSync(brandLogoSrc, "utf8");
+  fs.writeFileSync(path.join(publicDir, "logo.svg"), logoSvg, "utf8");
+  fs.writeFileSync(path.join(publicDir, "favicon.svg"), logoSvg, "utf8");
+}
+
 for (const existing of fs.readdirSync(docsOutDir)) {
   if (existing.endsWith(".md")) {
     fs.unlinkSync(path.join(docsOutDir, existing));
@@ -91,7 +106,6 @@ for (const section of SECTIONS) {
     }
     let body = fs.readFileSync(absSrc, "utf8");
 
-    // Rewrite relative doc links like [PROTOCOL.md](PROTOCOL.md) -> /guide/protocol
     for (const [orig, target] of linkMap.entries()) {
       const escaped = orig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       body = body.replace(new RegExp(`\\((?:\\.\\/)?${escaped}(#[^)]*)?\\)`, "g"), `(${target}$1)`);
@@ -121,10 +135,10 @@ for (const section of SECTIONS) {
 const nav = [
   { text: "首页", link: "/" },
   { text: "快速开始", link: "/guide/quickstart" },
+  { text: "模式与限速", link: "/guide/modes-and-rate-control" },
+  { text: "多云与 RS", link: "/guide/reed-solomon-multibucket" },
   { text: "协议规范", link: "/guide/protocol" },
-  { text: "多云与 RS 容灾", link: "/guide/reed-solomon-multibucket" },
-  { text: "S3 服务端", link: "/guide/s3-server" },
-  { text: "CLI 参考", link: "/guide/cli-reference" },
+  { text: "可选自建 S3", link: "/guide/s3-server" },
   { text: "Releases", link: "https://github.com/m9rco/shardveil/releases" },
 ];
 
@@ -164,4 +178,4 @@ fs.writeFileSync(
   "utf8"
 );
 
-console.log(`[sync] Synced ${manifestItems.length} docs into site/docs/guide/ and generated nav/sidebar manifests.`);
+console.log(`[sync] Synced ${manifestItems.length} docs + brand logo into site/docs/ and generated nav/sidebar manifests.`);

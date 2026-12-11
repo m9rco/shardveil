@@ -60,18 +60,24 @@ tar -czf "$TMP_DIR/local-bundle.tar.gz" -C "$PKG_DIR" .
 INST_HOME="$TMP_DIR/inst-home"
 INST_PREFIX="$TMP_DIR/inst-prefix"
 mkdir -p "$INST_HOME"
+# Default install (--role agent): installs shardveil + completions without self-hosted server
 HOME="$INST_HOME" XDG_DATA_HOME="$INST_HOME/.local/share" XDG_CONFIG_HOME="$INST_HOME/.config" \
   ./install.sh --local-archive "$TMP_DIR/local-bundle.tar.gz" --prefix "$INST_PREFIX" >/dev/null
-
 test -x "$INST_PREFIX/bin/shardveil"
-test -x "$INST_PREFIX/bin/shardveil-s3"
+test ! -e "$INST_PREFIX/bin/shardveil-s3"
 test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil"
-test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil-s3"
 test -s "$INST_HOME/.zfunc/_shardveil"
-test -s "$INST_HOME/.zfunc/_shardveil-s3"
 test -s "$INST_HOME/.config/fish/completions/shardveil.fish"
+
+# Optional --role both: installs both shardveil + self-hosted shardveil-s3 + all completions
+HOME="$INST_HOME" XDG_DATA_HOME="$INST_HOME/.local/share" XDG_CONFIG_HOME="$INST_HOME/.config" \
+  ./install.sh --role both --local-archive "$TMP_DIR/local-bundle.tar.gz" --prefix "$INST_PREFIX" >/dev/null
+test -x "$INST_PREFIX/bin/shardveil-s3"
+test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil-s3"
+test -s "$INST_HOME/.zfunc/_shardveil-s3"
 test -s "$INST_HOME/.config/fish/completions/shardveil-s3.fish"
-echo "    [OK] Both binaries + bash/zsh/fish/powershell completions installed cleanly by default!"
+"$INST_PREFIX/bin/shardveil" modes | grep -q "resilient"
+echo "    [OK] Default agent install + optional --role both + bash/zsh/fish/powershell completions verified!"
 
 S3_PORT=19042
 S3_ENDPOINT="http://127.0.0.1:${S3_PORT}"

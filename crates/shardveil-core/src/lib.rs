@@ -17,6 +17,7 @@ pub mod aont;
 pub mod codebook;
 pub mod identity;
 pub mod idex;
+pub mod mode;
 pub mod pacing;
 pub mod routing;
 pub mod s3_client;

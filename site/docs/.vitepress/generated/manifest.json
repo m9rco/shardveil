@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11T06:01:59.093Z",
+  "generatedAt": "2026-12-11T06:14:43.112Z",
   "pages": [
     {
       "group": "快速入门",
@@ -7,6 +7,13 @@
       "route": "/guide/quickstart",
       "title": "快速开始与一键安装",
       "source": "docs/QUICKSTART.md"
+    },
+    {
+      "group": "快速入门",
+      "slug": "modes-and-rate-control",
+      "route": "/guide/modes-and-rate-control",
+      "title": "模式选择与动态速率/成本控制",
+      "source": "docs/MODES_AND_RATE_CONTROL.md"
     },
     {
       "group": "快速入门",
@@ -37,10 +44,10 @@
       "source": "docs/REED_SOLOMON_AND_MULTIBUCKET.md"
     },
     {
-      "group": "服务端与部署",
+      "group": "可选附加组件",
       "slug": "s3-server",
       "route": "/guide/s3-server",
-      "title": "shardveil-s3 协议服务端",
+      "title": "可选自建 shardveil-s3 服务端",
       "source": "docs/S3_SERVER.md"
     }
   ]

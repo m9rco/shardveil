@@ -9,21 +9,37 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
   <section class="sv-hero">
     <div class="sv-hero-grid">
       <div>
+        <div style="display:flex;align-items:center;gap:0.9rem;margin-bottom:1.1rem;">
+          <img
+            :src="withBase('/logo.svg')"
+            alt="ShardVeil Emblem"
+            width="62"
+            height="62"
+            style="flex-shrink:0;filter:drop-shadow(0 6px 18px rgba(6,182,212,0.28));"
+          />
+          <div>
+            <h1 class="sv-hero-title" style="margin:0;">ShardVeil</h1>
+            <div style="font-family:var(--vp-font-family-mono);font-size:0.76rem;color:var(--sv-text-muted);margin-top:0.15rem;">
+              MULTI-CLOUD ZERO-KNOWLEDGE COVERT S3 PROTOCOL
+            </div>
+          </div>
+        </div>
+
         <div class="sv-badge-row">
           <span class="sv-pill">U5SV1 DOUBLE-AEAD</span>
-          <span class="sv-pill sv-pill--emerald">AONT + REED-SOLOMON</span>
+          <span class="sv-pill sv-pill--emerald">MULTI-CLOUD RS + AIMD</span>
           <span class="sv-pill sv-pill--amber">5-MAGIC .IDEX CAS</span>
         </div>
-        <h1 class="sv-hero-title">ShardVeil</h1>
+
         <p class="sv-hero-lead">
-          基于 Rust 的零知识端到端 S3 隐蔽加密通信协议、自建 S3 协议中继服务端与 TCP-over-S3 隧道。
-          以 <strong>U5SV1 双层 AEAD + AONT + 混合组装字典 + 条带交错 + 8 真 4 诱饵</strong>
-          将密文横向分散至多云 S3 桶，兼顾隐蔽性、抗截获安全性、单云容灾与传输性能。
+          <strong>默认免自建服务器</strong>——直接复用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2
+          等公有云桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。内置四档安全/性能模式（<code>ghost</code> / <code>balanced</code> / <code>resilient</code> / <code>turbo</code>）与动态 AIMD 速率/费用护栏，并可选附带自建零知识 S3 服务端 <code>shardveil-s3</code>。
         </p>
+
         <div class="sv-cta-row">
           <a class="sv-btn sv-btn--primary" :href="withBase('/guide/quickstart')">快速上手 &amp; 一键安装</a>
-          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/protocol')">阅读协议规范 v1</a>
-          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/reed-solomon-multibucket')">多云 RS 容灾</a>
+          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/modes-and-rate-control')">模式与动态限速</a>
+          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/protocol')">协议规范 v1</a>
         </div>
       </div>
 
@@ -31,21 +47,6 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
         <div class="sv-matrix-header">
           <span>LIVE EPOCH LAYOUT</span>
           <div style="display:flex;gap:0.4rem;">
-            <button
-              type="button"
-              @click="mode = 'stealth'"
-              :style="{
-                padding: '0.18rem 0.5rem',
-                borderRadius: '6px',
-                border: mode === 'stealth' ? '1px solid #22d3ee' : '1px solid #334155',
-                background: mode === 'stealth' ? 'rgba(34,211,238,0.16)' : 'transparent',
-                color: '#e2e8f0',
-                cursor: 'pointer',
-                fontSize: '0.7rem',
-              }"
-            >
-              单桶 8+4
-            </button>
             <button
               type="button"
               @click="mode = 'tricloud'"
@@ -59,15 +60,80 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
                 fontSize: '0.7rem',
               }"
             >
-              三云 RS 8+4+4
+              多云 Resilient 8+4+4
+            </button>
+            <button
+              type="button"
+              @click="mode = 'stealth'"
+              :style="{
+                padding: '0.18rem 0.5rem',
+                borderRadius: '6px',
+                border: mode === 'stealth' ? '1px solid #22d3ee' : '1px solid #334155',
+                background: mode === 'stealth' ? 'rgba(34,211,238,0.16)' : 'transparent',
+                color: '#e2e8f0',
+                cursor: 'pointer',
+                fontSize: '0.7rem',
+              }"
+            >
+              单桶 Balanced 8+4
             </button>
           </div>
         </div>
 
-        <div v-if="mode === 'stealth'" class="sv-cloud-row">
+        <div v-if="mode === 'tricloud'" class="sv-cloud-row">
           <div class="sv-cloud-box">
             <div class="sv-cloud-label">
-              <span>S3 Bucket: telemetry-prod</span>
+              <span>Cloud 1 · Cloudflare R2 (Zero Egress)</span>
+              <span>4 coded + 2 decoy</span>
+            </div>
+            <div class="sv-shard-chips">
+              <span class="sv-chip sv-chip--real">R0</span>
+              <span class="sv-chip sv-chip--real">R3</span>
+              <span class="sv-chip sv-chip--rs">P1</span>
+              <span class="sv-chip sv-chip--real">R6</span>
+              <span class="sv-chip sv-chip--decoy">D0</span>
+              <span class="sv-chip sv-chip--decoy">D3</span>
+              <span class="sv-chip sv-chip--idex">.idex</span>
+            </div>
+          </div>
+          <div class="sv-cloud-box">
+            <div class="sv-cloud-label">
+              <span>Cloud 2 · Amazon S3 (Mirror)</span>
+              <span>4 coded + 1 decoy</span>
+            </div>
+            <div class="sv-shard-chips">
+              <span class="sv-chip sv-chip--real">R1</span>
+              <span class="sv-chip sv-chip--rs">P0</span>
+              <span class="sv-chip sv-chip--real">R4</span>
+              <span class="sv-chip sv-chip--rs">P3</span>
+              <span class="sv-chip sv-chip--decoy">D1</span>
+              <span class="sv-chip sv-chip--idex">.idex</span>
+            </div>
+          </div>
+          <div class="sv-cloud-box">
+            <div class="sv-cloud-label">
+              <span>Cloud 3 · Aliyun OSS / Backblaze B2</span>
+              <span>4 coded + 1 decoy</span>
+            </div>
+            <div class="sv-shard-chips">
+              <span class="sv-chip sv-chip--real">R2</span>
+              <span class="sv-chip sv-chip--real">R5</span>
+              <span class="sv-chip sv-chip--rs">P2</span>
+              <span class="sv-chip sv-chip--real">R7</span>
+              <span class="sv-chip sv-chip--decoy">D2</span>
+              <span class="sv-chip sv-chip--idex">.idex</span>
+            </div>
+          </div>
+          <div style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
+            • 每云独立 AIMD 速率与 60s 字节预算，防限流防天价账单<br />
+            • 单云仅见 4 片 &lt; K=8 零泄露；整云宕机 RS + 镜像 .idex 无损自愈
+          </div>
+        </div>
+
+        <div v-else class="sv-cloud-row">
+          <div class="sv-cloud-box">
+            <div class="sv-cloud-label">
+              <span>S3 Bucket: edge-r2</span>
               <span>N-1 = 12 等长分片 + .idex</span>
             </div>
             <div class="sv-shard-chips">
@@ -88,57 +154,7 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
           </div>
           <div style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
             • 缺失任意 1 个真分片 → AONT 零比特恢复<br />
-            • 接收端默认全量诱饵掩护读 + 校验诱饵完整性
-          </div>
-        </div>
-
-        <div v-else class="sv-cloud-row">
-          <div class="sv-cloud-box">
-            <div class="sv-cloud-label">
-              <span>Cloud 1 · AWS S3 (Primary)</span>
-              <span>4 coded + 2 decoy</span>
-            </div>
-            <div class="sv-shard-chips">
-              <span class="sv-chip sv-chip--real">R0</span>
-              <span class="sv-chip sv-chip--real">R3</span>
-              <span class="sv-chip sv-chip--rs">P1</span>
-              <span class="sv-chip sv-chip--real">R6</span>
-              <span class="sv-chip sv-chip--decoy">D0</span>
-              <span class="sv-chip sv-chip--decoy">D3</span>
-              <span class="sv-chip sv-chip--idex">.idex</span>
-            </div>
-          </div>
-          <div class="sv-cloud-box">
-            <div class="sv-cloud-label">
-              <span>Cloud 2 · Cloudflare R2 (Mirror)</span>
-              <span>4 coded + 1 decoy</span>
-            </div>
-            <div class="sv-shard-chips">
-              <span class="sv-chip sv-chip--real">R1</span>
-              <span class="sv-chip sv-chip--rs">P0</span>
-              <span class="sv-chip sv-chip--real">R4</span>
-              <span class="sv-chip sv-chip--rs">P3</span>
-              <span class="sv-chip sv-chip--decoy">D1</span>
-              <span class="sv-chip sv-chip--idex">.idex</span>
-            </div>
-          </div>
-          <div class="sv-cloud-box">
-            <div class="sv-cloud-label">
-              <span>Cloud 3 · shardveil-s3 / MinIO</span>
-              <span>4 coded + 1 decoy</span>
-            </div>
-            <div class="sv-shard-chips">
-              <span class="sv-chip sv-chip--real">R2</span>
-              <span class="sv-chip sv-chip--real">R5</span>
-              <span class="sv-chip sv-chip--rs">P2</span>
-              <span class="sv-chip sv-chip--real">R7</span>
-              <span class="sv-chip sv-chip--decoy">D2</span>
-              <span class="sv-chip sv-chip--idex">.idex</span>
-            </div>
-          </div>
-          <div style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
-            • 单云仅见 4 编码片 &lt; K=8 → 零单云泄露<br />
-            • 任一整云宕机 → 镜像 .idex + RS 无损自愈
+            • 支持 <code>ghost</code> / <code>balanced</code> / <code>turbo</code> 一键切换安全与成本取舍
           </div>
         </div>
       </div>

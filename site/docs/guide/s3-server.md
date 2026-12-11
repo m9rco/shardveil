@@ -1,6 +1,6 @@
 ---
-title: "shardveil-s3 协议服务端"
-description: "完整 S3 REST API 清单、AWS SigV4、原子 CAS、Multipart、TTL 清理与生产部署"
+title: "可选自建 shardveil-s3 服务端"
+description: "完整 S3 REST API 清单、AWS SigV4、原子 CAS、Multipart、TTL 清理与私有部署"
 ---
 # `shardveil-s3` 零知识 S3 协议中继服务端
 

@@ -131,7 +131,7 @@ jobs:
         run: |
           TMP_H="$(mktemp -d)"
           HOME="$TMP_H" XDG_DATA_HOME="$TMP_H/.local/share" XDG_CONFIG_HOME="$TMP_H/.config" \
-            ./install.sh --local-archive "dist/${{ matrix.musl_archive }}" --prefix "$TMP_H/prefix"
+            ./install.sh --role both --local-archive "dist/${{ matrix.musl_archive }}" --prefix "$TMP_H/prefix"
           "$TMP_H/prefix/bin/shardveil" --version
           "$TMP_H/prefix/bin/shardveil-s3" --version
           test -s "$TMP_H/.zfunc/_shardveil"
@@ -247,7 +247,7 @@ jobs:
         shell: pwsh
         run: |
           $testDir = Join-Path $env:RUNNER_TEMP "sv-win-inst"
-          .\install.ps1 -LocalArchive "dist\shardveil-windows-x86_64.zip" -InstallDir $testDir
+          .\install.ps1 -Role both -LocalArchive "dist\shardveil-windows-x86_64.zip" -InstallDir $testDir
           & (Join-Path $testDir "shardveil.exe") --version
           & (Join-Path $testDir "shardveil-s3.exe") --version
           if (-not (Test-Path (Join-Path $testDir "completions\_shardveil.ps1"))) { throw "missing shardveil completion" }

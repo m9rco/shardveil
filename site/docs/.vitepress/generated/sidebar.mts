@@ -10,6 +10,10 @@ export const sidebar = {
           "link": "/guide/quickstart"
         },
         {
+          "text": "模式选择与动态速率/成本控制",
+          "link": "/guide/modes-and-rate-control"
+        },
+        {
           "text": "CLI 命令与 Shell 补全",
           "link": "/guide/cli-reference"
         }
@@ -34,11 +38,11 @@ export const sidebar = {
       ]
     },
     {
-      "text": "服务端与部署",
+      "text": "可选附加组件",
       "collapsed": false,
       "items": [
         {
-          "text": "shardveil-s3 协议服务端",
+          "text": "可选自建 shardveil-s3 服务端",
           "link": "/guide/s3-server"
         }
       ]

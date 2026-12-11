@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet("agent", "s3", "both")]
-    [string]$Role = "both",
+    [string]$Role = "agent",
     [string]$Version = "latest",
     [string]$InstallDir = "$env:LOCALAPPDATA\ShardVeil\bin",
     [string]$Repo = "m9rco/shardveil",

@@ -2,7 +2,7 @@
 set -eu
 
 REPO="${SHARDVEIL_REPO:-m9rco/shardveil}"
-ROLE="both"
+ROLE="agent"
 VERSION="latest"
 PREFIX=""
 LIBC="auto"
@@ -12,7 +12,7 @@ LOCAL_ARCHIVE=""
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
-  --role <agent|s3|both>      Components to install (default: both)
+  --role <agent|s3|both>      Components to install (default: agent; use 'both' or 's3' for optional self-hosted shardveil-s3)
   --version <vX.Y.Z|latest>   Release tag to install (default: latest)
   --prefix <dir>              Install prefix (default: ~/.local or /usr/local for root)
   --libc <auto|gnu|musl>      Linux libc variant (default: auto; prefers static musl on Alpine/musl systems)

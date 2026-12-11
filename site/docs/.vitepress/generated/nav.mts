@@ -9,20 +9,20 @@ export const nav = [
     "link": "/guide/quickstart"
   },
   {
+    "text": "模式与限速",
+    "link": "/guide/modes-and-rate-control"
+  },
+  {
+    "text": "多云与 RS",
+    "link": "/guide/reed-solomon-multibucket"
+  },
+  {
     "text": "协议规范",
     "link": "/guide/protocol"
   },
   {
-    "text": "多云与 RS 容灾",
-    "link": "/guide/reed-solomon-multibucket"
-  },
-  {
-    "text": "S3 服务端",
+    "text": "可选自建 S3",
     "link": "/guide/s3-server"
-  },
-  {
-    "text": "CLI 参考",
-    "link": "/guide/cli-reference"
   },
   {
     "text": "Releases",

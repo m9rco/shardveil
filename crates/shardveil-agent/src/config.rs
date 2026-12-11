@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{IdentityKeyPair, PublicIdentity};
 use shardveil_core::idex::IdexMagic;
-use shardveil_core::pacing::{PacingConfig, PacingProfile};
+use shardveil_core::mode::{CloudProvider, OperationMode};
+use shardveil_core::pacing::{DynamicRateConfig, PacingConfig, PacingProfile};
 use shardveil_core::routing::{BucketRouter, BucketTarget, RoutingPolicy};
 use shardveil_core::s3_client::{S3Client, S3Config};
 use shardveil_core::shard::ShardGeometry;
@@ -43,6 +44,8 @@ pub struct ExtraBucketProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelProfile {
     pub name: String,
+    #[serde(default)]
+    pub provider: CloudProvider,
     pub endpoint: String,
     pub bucket: String,
     pub region: String,
@@ -59,6 +62,8 @@ pub struct ChannelProfile {
     pub psk_b64: Option<String>,
     #[serde(default)]
     pub codebook_path: Option<String>,
+    #[serde(default)]
+    pub mode: OperationMode,
     #[serde(default = "default_real")]
     pub real_shards: u16,
     #[serde(default)]
@@ -73,6 +78,10 @@ pub struct ChannelProfile {
     pub idex_magic: Option<IdexMagic>,
     #[serde(default = "default_pacing")]
     pub pacing: PacingProfile,
+    #[serde(default)]
+    pub max_rps: Option<f64>,
+    #[serde(default)]
+    pub max_mb_per_min: Option<u64>,
     #[serde(default)]
     pub routing_policy: RoutingPolicy,
     #[serde(default)]
@@ -240,6 +249,7 @@ pub fn open_channel_from_profile(
     namespace_override: Option<String>,
     magic_override: Option<IdexMagic>,
     pacing_override: Option<PacingConfig>,
+    mode_override: Option<OperationMode>,
 ) -> Result<ShardVeilChannel> {
     let peer = PublicIdentity::from_line(&profile.peer_identity)?;
     peer.verify_fingerprint(&profile.peer_pin)?;
@@ -262,16 +272,35 @@ pub fn open_channel_from_profile(
         _ => Arc::new(Codebook::builtin()),
     };
 
-    let primary_s3 = S3Client::new(S3Config {
-        endpoint: profile.endpoint.clone(),
-        bucket: profile.bucket.clone(),
-        region: profile.region.clone(),
-        access_key: profile.access_key.clone(),
-        secret_key: profile.secret_key.clone(),
-        force_path_style: profile.force_path_style,
-        multipart_threshold: 5 * 1024 * 1024,
-        multipart_part_size: 5 * 1024 * 1024,
-    })?;
+    let effective_mode = mode_override.unwrap_or(profile.mode);
+    let mode_bundle = effective_mode.resolve();
+    let mut rate_cfg: DynamicRateConfig = mode_bundle.rate;
+    if let Some(max_rps) = profile.max_rps {
+        rate_cfg.max_rps = max_rps.max(0.5);
+        rate_cfg.initial_rps = rate_cfg.initial_rps.min(rate_cfg.max_rps);
+        rate_cfg.min_rps = rate_cfg.min_rps.min(rate_cfg.max_rps);
+    }
+    if let Some(mb_per_min) = profile.max_mb_per_min {
+        rate_cfg.max_bytes_per_minute = if mb_per_min == 0 {
+            None
+        } else {
+            Some(mb_per_min.saturating_mul(1024 * 1024))
+        };
+    }
+
+    let primary_s3 = S3Client::with_rate_config(
+        S3Config {
+            endpoint: profile.endpoint.clone(),
+            bucket: profile.bucket.clone(),
+            region: profile.region.clone(),
+            access_key: profile.access_key.clone(),
+            secret_key: profile.secret_key.clone(),
+            force_path_style: profile.force_path_style,
+            multipart_threshold: 5 * 1024 * 1024,
+            multipart_part_size: 5 * 1024 * 1024,
+        },
+        rate_cfg.clone(),
+    )?;
 
     let mut targets = vec![BucketTarget {
         name: format!("primary:{}", profile.bucket),
@@ -281,16 +310,19 @@ pub fn open_channel_from_profile(
     }];
 
     for eb in &profile.extra_buckets {
-        let s3 = S3Client::new(S3Config {
-            endpoint: eb.endpoint.clone(),
-            bucket: eb.bucket.clone(),
-            region: eb.region.clone(),
-            access_key: eb.access_key.clone(),
-            secret_key: eb.secret_key.clone(),
-            force_path_style: eb.force_path_style,
-            multipart_threshold: 5 * 1024 * 1024,
-            multipart_part_size: 5 * 1024 * 1024,
-        })?;
+        let s3 = S3Client::with_rate_config(
+            S3Config {
+                endpoint: eb.endpoint.clone(),
+                bucket: eb.bucket.clone(),
+                region: eb.region.clone(),
+                access_key: eb.access_key.clone(),
+                secret_key: eb.secret_key.clone(),
+                force_path_style: eb.force_path_style,
+                multipart_threshold: 5 * 1024 * 1024,
+                multipart_part_size: 5 * 1024 * 1024,
+            },
+            rate_cfg.clone(),
+        )?;
         targets.push(BucketTarget {
             name: eb.label.clone(),
             s3,
@@ -305,15 +337,25 @@ pub fn open_channel_from_profile(
     let mut opts = ChannelOptions::new(&profile.channel_id, ns);
     opts.psk = psk;
     opts.codebook = codebook;
-    opts.geometry = ShardGeometry {
-        real_shards: profile.real_shards,
-        rs_parity_shards: profile.rs_parity_shards,
-        decoy_shards: profile.decoy_shards,
-        stripe_size: profile.stripe_size,
-        min_shard_quantum: profile.min_shard_quantum,
+    opts.geometry = if mode_override.is_some() {
+        mode_bundle.geometry
+    } else {
+        ShardGeometry {
+            real_shards: profile.real_shards,
+            rs_parity_shards: profile.rs_parity_shards,
+            decoy_shards: profile.decoy_shards,
+            stripe_size: profile.stripe_size,
+            min_shard_quantum: profile.min_shard_quantum,
+        }
     };
     opts.idex_magic = magic_override.or(profile.idex_magic);
-    opts.pacing = pacing_override.unwrap_or_else(|| profile.pacing.into_config());
+    opts.pacing = pacing_override.unwrap_or_else(|| {
+        if mode_override.is_some() {
+            mode_bundle.pacing
+        } else {
+            profile.pacing.into_config()
+        }
+    });
     opts.prune_old_epochs = profile.prune_old_epochs;
 
     ShardVeilChannel::new_multi_bucket(router, local, peer, opts)

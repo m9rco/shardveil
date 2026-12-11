@@ -14,6 +14,7 @@ use clap_complete::{Shell, generate};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{ChannelPairingUri, PublicIdentity};
 use shardveil_core::idex::{EXT_TAG_MIGRATION_NOTE, IdexExtensionTlv, IdexMagic};
+use shardveil_core::mode::{CloudProvider, OperationMode};
 use shardveil_core::pacing::{PacingConfig, PacingProfile};
 use shardveil_core::routing::RoutingPolicy;
 use shardveil_core::u5sv1::MessageKind;
@@ -68,6 +69,9 @@ enum Commands {
         /// Override .idex 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
         #[arg(long)]
         magic: Option<String>,
+        /// Override operation mode (ghost, balanced, resilient, turbo).
+        #[arg(long)]
+        mode: Option<String>,
         /// Override concurrency pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -89,6 +93,9 @@ enum Commands {
         /// Directory where received files (`MessageKind::File`) are saved.
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Override operation mode (ghost, balanced, resilient, turbo).
+        #[arg(long)]
+        mode: Option<String>,
         /// Override pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -104,6 +111,9 @@ enum Commands {
         /// Directory where received files are saved.
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Override operation mode (ghost, balanced, resilient, turbo).
+        #[arg(long)]
+        mode: Option<String>,
         /// Override pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -131,9 +141,12 @@ enum Commands {
         /// Local TCP target to forward to (e.g. `127.0.0.1:22`).
         #[arg(long)]
         target: String,
-        /// Pacing profile (default: performance for interactive tunneling).
-        #[arg(long, default_value = "performance")]
-        pacing: String,
+        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Pacing profile override (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
     },
 
     /// Run a covert E2E TCP-over-S3 tunnel entry listener (sends on `<ns>/c2s`, polls `<ns>/s2c`).
@@ -143,12 +156,15 @@ enum Commands {
         /// Local listen address (e.g. `127.0.0.1:10022`).
         #[arg(long, default_value = "127.0.0.1:10022")]
         listen: SocketAddr,
-        /// Pacing profile (default: performance for interactive tunneling).
-        #[arg(long, default_value = "performance")]
-        pacing: String,
+        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Pacing profile override (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
     },
 
-    /// Benchmark full U5SV1 + AONT + Codebook + 8+4 Shards + S3 round-trip latency and throughput.
+    /// Benchmark full U5SV1 + AONT + Codebook + Shards + S3 round-trip latency and dynamic rate telemetry.
     Bench {
         /// Configured channel name.
         channel: String,
@@ -158,9 +174,12 @@ enum Commands {
         /// Number of round-trips to measure.
         #[arg(long, default_value_t = 5)]
         rounds: usize,
-        /// Pacing profile (stealth, balanced, performance).
-        #[arg(long, default_value = "balanced")]
-        pacing: String,
+        /// Operation mode override (ghost, balanced, resilient, turbo).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Pacing profile override (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
     },
 
     /// Generate a native OS background service config (macOS LaunchAgent, Linux systemd --user, or Windows WinSW XML).
@@ -172,6 +191,9 @@ enum Commands {
         #[arg(long)]
         tunnel_target: Option<String>,
     },
+
+    /// Print the security/stealth vs performance/cost trade-off matrix for all operation modes.
+    Modes,
 
     /// Generate shell completion scripts for `shardveil` (bash, zsh, fish, powershell, elvish).
     Completions {
@@ -190,17 +212,21 @@ struct ChannelAddArgs {
     /// Import coordinates & pinned peer key from a `shardveil://channel?...` pairing URI.
     #[arg(long)]
     uri: Option<String>,
+    /// Cloud S3 provider preset (r2, aws, oss, cos, b2, custom).
+    #[arg(long, default_value = "custom")]
+    provider: String,
     #[arg(long)]
     endpoint: Option<String>,
     #[arg(long)]
     bucket: Option<String>,
-    #[arg(long, default_value = "us-east-1")]
-    region: String,
+    /// Cloud region (auto-defaults per --provider, e.g. `auto` for R2, `us-east-1` for AWS).
+    #[arg(long)]
+    region: Option<String>,
     #[arg(long, env = "SHARDVEIL_S3_ACCESS_KEY")]
     access_key: String,
     #[arg(long, env = "SHARDVEIL_S3_SECRET_KEY")]
     secret_key: String,
-    /// Use virtual-host-style S3 URLs (`https://<bucket>.<host>`) instead of path-style.
+    /// Force virtual-host-style S3 URLs (`https://<bucket>.<host>`) overriding provider default.
     #[arg(long, default_value_t = false)]
     virtual_host_style: bool,
     /// Logical channel ID bound into KDFs & AEAD AADs (defaults to channel profile name).
@@ -221,27 +247,36 @@ struct ChannelAddArgs {
     /// Optional path to a custom JSON codebook (uses built-in default dictionary if omitted).
     #[arg(long)]
     codebook: Option<String>,
-    /// Number of real shards (default: 8).
-    #[arg(long, default_value_t = 8)]
-    real_shards: u16,
-    /// Optional Reed-Solomon GF(2^8) parity shards (0 = disabled; e.g. 4 for multi-cloud outage tolerance).
-    #[arg(long, default_value_t = 0)]
-    rs_parity: u16,
-    /// Number of decoy shards (default: 4; total S3 shards = real + rs_parity + decoy = N-1).
-    #[arg(long, default_value_t = 4)]
-    decoy_shards: u16,
+    /// Security vs performance operation mode (ghost, balanced, resilient, turbo).
+    #[arg(long, default_value = "balanced")]
+    mode: String,
+    /// Number of real shards (defaults from --mode, typically 8).
+    #[arg(long)]
+    real_shards: Option<u16>,
+    /// Optional Reed-Solomon GF(2^8) parity shards (defaults from --mode; resilient = 4, others = 0).
+    #[arg(long)]
+    rs_parity: Option<u16>,
+    /// Number of decoy shards (defaults from --mode, typically 4).
+    #[arg(long)]
+    decoy_shards: Option<u16>,
     /// Stripe width in bytes for stripe interleaving (default: 64).
     #[arg(long, default_value_t = 64)]
     stripe_size: usize,
-    /// Minimum uniform shard quantum in bytes (default: 4096).
-    #[arg(long, default_value_t = 4096)]
-    min_shard_quantum: usize,
+    /// Minimum uniform shard quantum in bytes (defaults from --mode: ghost=16384, balanced=4096, turbo=256).
+    #[arg(long)]
+    min_shard_quantum: Option<usize>,
     /// Preferred `.idex` 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
     #[arg(long)]
     magic: Option<String>,
-    /// Pacing profile (stealth, balanced, performance).
-    #[arg(long, default_value = "balanced")]
-    pacing: String,
+    /// Override pacing profile (stealth, balanced, performance; defaults from --mode).
+    #[arg(long)]
+    pacing: Option<String>,
+    /// Dynamic AIMD maximum requests/sec ceiling per bucket (defaults from --mode).
+    #[arg(long)]
+    max_rps: Option<f64>,
+    /// Sliding 60-second traffic budget cap in MiB/min per bucket (`0` = unlimited; defaults from --mode).
+    #[arg(long)]
+    max_mb_per_min: Option<u64>,
     /// Multi-bucket horizontal shard routing policy (keyed-spread, round-robin, weighted).
     #[arg(long, default_value = "keyed-spread")]
     routing: String,
@@ -257,15 +292,20 @@ struct ChannelAddArgs {
 struct AddBucketArgs {
     /// Existing channel profile name.
     channel: String,
-    /// Unique label for this cloud bucket (e.g. `cf-r2`, `minio-eu`, `oss-hk`).
+    /// Unique label for this cloud bucket (e.g. `cf-r2`, `aws-us`, `oss-hk`).
     #[arg(long)]
     label: String,
+    /// Cloud S3 provider preset (r2, aws, oss, cos, b2, custom).
+    #[arg(long, default_value = "custom")]
+    provider: String,
+    /// S3 endpoint URL (optional for aws/oss/cos/b2 where regional endpoint is synthesized automatically).
     #[arg(long)]
-    endpoint: String,
+    endpoint: Option<String>,
     #[arg(long)]
     bucket: String,
-    #[arg(long, default_value = "us-east-1")]
-    region: String,
+    /// Cloud region (defaults per --provider).
+    #[arg(long)]
+    region: Option<String>,
     #[arg(long)]
     access_key: String,
     #[arg(long)]
@@ -370,6 +410,7 @@ async fn main() -> Result<()> {
             message,
             file,
             magic,
+            mode,
             pacing,
             note,
             json,
@@ -377,11 +418,12 @@ async fn main() -> Result<()> {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
             let magic_ov = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, magic_ov, pacing_ov)?;
+            let ch = open_channel_from_profile(&profile, kp, None, magic_ov, pacing_ov, mode_ov)?;
 
             let (kind, body) = if let Some(path) = file {
                 let raw = std::fs::read(&path)
@@ -455,16 +497,18 @@ async fn main() -> Result<()> {
             channel,
             from_epoch,
             out_dir,
+            mode,
             pacing,
             json,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov, mode_ov)?;
             let mut cursor = load_cursor(&channel)?;
             let start_epoch = from_epoch.unwrap_or(cursor.last_epoch);
             let etag_hint = if from_epoch.is_some() {
@@ -491,16 +535,18 @@ async fn main() -> Result<()> {
         Commands::Watch {
             channel,
             out_dir,
+            mode,
             pacing,
             json,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov, mode_ov)?;
             let mut cursor = load_cursor(&channel)?;
             let mut idle = 0u32;
 
@@ -538,7 +584,18 @@ async fn main() -> Result<()> {
         Commands::Inspect { channel } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
+            println!(
+                "Mode / Rate     : {} (AIMD max_rps={:.1}, budget={})",
+                profile.mode.as_str(),
+                ch.s3().rate_controller().config().max_rps,
+                ch.s3()
+                    .rate_controller()
+                    .config()
+                    .max_bytes_per_minute
+                    .map(|b| format!("{} MiB/min", b / (1024 * 1024)))
+                    .unwrap_or_else(|| "unlimited".into())
+            );
             match ch.inspect_idex().await? {
                 None => println!(
                     "Channel '{channel}' has no .idex pointer yet ({}).",
@@ -631,11 +688,19 @@ async fn main() -> Result<()> {
         Commands::TunnelServer {
             channel,
             target,
+            mode,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let pacing_cfg = PacingProfile::parse(&pacing)?.into_config();
+            let mode_ov = Some(match mode.as_deref() {
+                Some(m) => OperationMode::parse(m)?,
+                None => OperationMode::Turbo,
+            });
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
             let base_ns = profile.namespace.trim_matches('/');
             let c2s_ns = join_ns(base_ns, "c2s");
             let s2c_ns = join_ns(base_ns, "s2c");
@@ -645,14 +710,16 @@ async fn main() -> Result<()> {
                 kp.clone(),
                 Some(c2s_ns),
                 Some(IdexMagic::Sv5mp),
-                Some(pacing_cfg.clone()),
+                pacing_ov.clone(),
+                mode_ov,
             )?);
             let tx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
                 Some(s2c_ns),
                 Some(IdexMagic::Sv5mp),
-                Some(pacing_cfg),
+                pacing_ov,
+                mode_ov,
             )?);
             tunnel::run_tunnel_server(rx_ch, tx_ch, target).await?;
         }
@@ -660,11 +727,19 @@ async fn main() -> Result<()> {
         Commands::TunnelClient {
             channel,
             listen,
+            mode,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let pacing_cfg = PacingProfile::parse(&pacing)?.into_config();
+            let mode_ov = Some(match mode.as_deref() {
+                Some(m) => OperationMode::parse(m)?,
+                None => OperationMode::Turbo,
+            });
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
             let base_ns = profile.namespace.trim_matches('/');
             let c2s_ns = join_ns(base_ns, "c2s");
             let s2c_ns = join_ns(base_ns, "s2c");
@@ -674,14 +749,16 @@ async fn main() -> Result<()> {
                 kp.clone(),
                 Some(c2s_ns),
                 Some(IdexMagic::Sv5mp),
-                Some(pacing_cfg.clone()),
+                pacing_ov.clone(),
+                mode_ov,
             )?);
             let rx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
                 Some(s2c_ns),
                 Some(IdexMagic::Sv5mp),
-                Some(pacing_cfg),
+                pacing_ov,
+                mode_ov,
             )?);
             tunnel::run_tunnel_client(tx_ch, rx_ch, listen).await?;
         }
@@ -690,17 +767,27 @@ async fn main() -> Result<()> {
             channel,
             size,
             rounds,
+            mode,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let pacing_cfg: PacingConfig = PacingProfile::parse(&pacing)?.into_config();
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let pacing_ov: Option<PacingConfig> = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let effective_label = mode
+                .as_deref()
+                .or(pacing.as_deref())
+                .unwrap_or(profile.mode.as_str());
             let ch = open_channel_from_profile(
                 &profile,
                 kp,
                 Some(join_ns(profile.namespace.trim_matches('/'), "bench")),
                 None,
-                Some(pacing_cfg),
+                pacing_ov,
+                mode_ov,
             )?;
 
             let payload = vec![0x5Au8; size];
@@ -725,9 +812,45 @@ async fn main() -> Result<()> {
             let p50 = latencies[latencies.len() / 2];
             let p95 =
                 latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)];
+            let tele = ch.s3().rate_controller().telemetry().await;
             println!(
-                "Summary (profile={pacing}, payload={size} B): avg={avg:.1} ms, p50={p50} ms, p95={p95} ms"
+                "Summary (mode={effective_label}, payload={size} B): avg={avg:.1} ms, p50={p50} ms, p95={p95} ms | AIMD rps={:.1}, bytes={} B, throttles={}",
+                tele.current_rps, tele.total_bytes, tele.throttle_events
             );
+        }
+
+        Commands::Modes => {
+            println!(
+                "{:<11} {:<13} {:<9} {:<7} {:<11} {:<14} {:<12}",
+                "MODE", "SHARDS(K+P+D)", "QUANTUM", "CONC", "DECOY-READ", "AIMD RPS", "BUDGET/MIN"
+            );
+            for m in OperationMode::ALL {
+                let b = m.resolve();
+                let budget = b
+                    .rate
+                    .max_bytes_per_minute
+                    .map(|v| format!("{} MiB", v / (1024 * 1024)))
+                    .unwrap_or_else(|| "unlimited".into());
+                println!(
+                    "{:<11} {:<13} {:<9} {:<7} {:<11} {:<14} {:<12}",
+                    m.as_str(),
+                    format!(
+                        "{}+{}+{}",
+                        b.geometry.real_shards,
+                        b.geometry.rs_parity_shards,
+                        b.geometry.decoy_shards
+                    ),
+                    format!("{} B", b.geometry.min_shard_quantum),
+                    b.pacing.max_concurrency,
+                    if b.pacing.fetch_decoys {
+                        "full(all)"
+                    } else {
+                        "skip(-33%)"
+                    },
+                    format!("{:.0}..{:.0}", b.rate.min_rps, b.rate.max_rps),
+                    budget
+                );
+            }
         }
 
         Commands::InstallService {
@@ -765,6 +888,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             let ChannelAddArgs {
                 name,
                 uri,
+                provider,
                 endpoint,
                 bucket,
                 region,
@@ -777,6 +901,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 pin,
                 psk,
                 codebook,
+                mode,
                 real_shards,
                 rs_parity,
                 decoy_shards,
@@ -784,22 +909,31 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 min_shard_quantum,
                 magic,
                 pacing,
+                max_rps,
+                max_mb_per_min,
                 routing,
                 prune_old_epochs,
                 create_bucket,
             } = *args;
             let parsed_uri = uri.as_deref().map(ChannelPairingUri::parse).transpose()?;
-
+            let cloud_provider = CloudProvider::parse(&provider)?;
+            let region = region
+                .or_else(|| parsed_uri.as_ref().map(|u| u.region.clone()))
+                .unwrap_or_else(|| cloud_provider.default_region().to_string());
             let endpoint = endpoint
                 .or_else(|| parsed_uri.as_ref().map(|u| u.endpoint.clone()))
-                .context("--endpoint is required (or pass --uri)")?;
+                .or_else(|| cloud_provider.default_endpoint(&region))
+                .context(
+                    "--endpoint is required (or pass --uri or a cloud --provider aws|oss|cos|b2)",
+                )?;
             let bucket = bucket
                 .or_else(|| parsed_uri.as_ref().map(|u| u.bucket.clone()))
                 .context("--bucket is required (or pass --uri)")?;
-            let region = parsed_uri
-                .as_ref()
-                .map(|u| u.region.clone())
-                .unwrap_or(region);
+            let force_path_style = if virtual_host_style {
+                false
+            } else {
+                cloud_provider.default_force_path_style()
+            };
             let channel_id = channel_id
                 .or_else(|| parsed_uri.as_ref().map(|u| u.channel.clone()))
                 .unwrap_or_else(|| name.clone());
@@ -823,24 +957,35 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 parsed_uri.and_then(|u| u.psk_b64)
             };
 
+            let op_mode = OperationMode::parse(&mode)?;
+            let bundle = op_mode.resolve();
+            let real_shards = real_shards.unwrap_or(bundle.geometry.real_shards);
+            let rs_parity = rs_parity.unwrap_or(bundle.geometry.rs_parity_shards);
+            let decoy_shards = decoy_shards.unwrap_or(bundle.geometry.decoy_shards);
+            let min_shard_quantum = min_shard_quantum.unwrap_or(bundle.geometry.min_shard_quantum);
             let idex_magic = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
-            let pacing_profile = PacingProfile::parse(&pacing)?;
+            let pacing_profile = match pacing {
+                Some(p) => PacingProfile::parse(&p)?,
+                None => bundle.pacing_profile,
+            };
             let routing_policy = RoutingPolicy::parse(&routing)?;
 
             let profile = ChannelProfile {
                 name: name.clone(),
+                provider: cloud_provider,
                 endpoint,
                 bucket,
                 region,
                 access_key,
                 secret_key,
-                force_path_style: !virtual_host_style,
+                force_path_style,
                 channel_id,
                 namespace,
                 peer_identity,
                 peer_pin: peer_pin.clone(),
                 psk_b64,
                 codebook_path: codebook,
+                mode: op_mode,
                 real_shards,
                 rs_parity_shards: rs_parity,
                 decoy_shards,
@@ -848,6 +993,8 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 min_shard_quantum,
                 idex_magic,
                 pacing: pacing_profile,
+                max_rps,
+                max_mb_per_min,
                 routing_policy,
                 extra_buckets: Vec::new(),
                 prune_old_epochs,
@@ -855,13 +1002,15 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
 
             // Validate full channel initialization before persisting
             let kp = load_identity()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
             if create_bucket {
                 ch.router().ensure_all_buckets().await?;
             }
             save_channel(profile)?;
             println!(
-                "Saved channel '{name}' (peer pin={peer_pin}, shards={} real + {} rs + {} decoy = N-1={})",
+                "Saved channel '{name}' (mode={}, provider={:?}, peer pin={peer_pin}, shards={} real + {} rs + {} decoy = N-1={})",
+                op_mode.as_str(),
+                cloud_provider,
                 real_shards,
                 rs_parity,
                 decoy_shards,
@@ -873,6 +1022,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             let AddBucketArgs {
                 channel,
                 label,
+                provider,
                 endpoint,
                 bucket,
                 region,
@@ -883,6 +1033,16 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 no_mirror_idex,
                 create_bucket,
             } = *args;
+            let cloud_provider = CloudProvider::parse(&provider)?;
+            let region = region.unwrap_or_else(|| cloud_provider.default_region().to_string());
+            let endpoint = endpoint
+                .or_else(|| cloud_provider.default_endpoint(&region))
+                .context("--endpoint is required (or pass --provider aws|oss|cos|b2)")?;
+            let force_path_style = if virtual_host_style {
+                false
+            } else {
+                cloud_provider.default_force_path_style()
+            };
             let mut profile = load_channel(&channel)?;
             profile.extra_buckets.retain(|b| b.label != label);
             profile.extra_buckets.push(ExtraBucketProfile {
@@ -892,20 +1052,20 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 region,
                 access_key,
                 secret_key,
-                force_path_style: !virtual_host_style,
+                force_path_style,
                 weight: weight.max(1),
                 mirror_idex: !no_mirror_idex,
             });
             let kp = load_identity()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
             if create_bucket {
                 ch.router().ensure_all_buckets().await?;
             }
             let total_buckets = 1 + profile.extra_buckets.len();
             save_channel(profile)?;
             println!(
-                "Attached bucket '{label}' ({bucket}) to channel '{channel}' (total buckets={total_buckets}, mirror_idex={})",
-                !no_mirror_idex
+                "Attached bucket '{label}' ({bucket}, provider={:?}) to channel '{channel}' (total buckets={total_buckets}, mirror_idex={})",
+                cloud_provider, !no_mirror_idex
             );
         }
 

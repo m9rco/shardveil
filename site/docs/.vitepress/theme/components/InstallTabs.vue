@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 
-type TabId = "unix" | "windows" | "musl" | "completions";
+type TabId = "unix" | "windows" | "musl" | "selfhosted";
 
 const active = ref<TabId>("unix");
 const copied = ref(false);
@@ -10,26 +10,26 @@ const tabs: { id: TabId; label: string; note: string; cmd: string }[] = [
   {
     id: "unix",
     label: "macOS / Linux 一键安装",
-    note: "自动识别 Apple Silicon / Intel / x86_64 / ARM64，校验 SHA256SUMS，同时安装 shardveil + shardveil-s3 并默认写入 bash/zsh/fish 补全。",
+    note: "默认仅安装 shardveil 客户端（直连多云 S3/R2/OSS/COS/B2），自动校验 SHA256SUMS 并默认写入 bash/zsh/fish 自动补全。",
     cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh",
   },
   {
     id: "windows",
     label: "Windows PowerShell",
-    note: "自动识别 x86_64 / ARM64 MSVC，加入用户 PATH，默认安装并向 PowerShell $PROFILE 幂等注册双命令自动补全。",
+    note: "自动识别 x86_64 / ARM64 MSVC，默认安装 shardveil.exe，加入用户 PATH 并在 PowerShell $PROFILE 中幂等注册补全。",
     cmd: "irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex",
   },
   {
     id: "musl",
     label: "Linux 静态 musl",
-    note: "零 glibc 依赖静态链接版本，适用于 Alpine Linux、OpenWrt、极简容器或低版本发行版。",
+    note: "零 glibc 依赖静态链接包，适用于 Alpine Linux、OpenWrt、极简容器或低版本发行版。",
     cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --libc musl",
   },
   {
-    id: "completions",
-    label: "手动导出 Completion",
-    note: "两个二进制均内置 completions 子命令，支持 bash / zsh / fish / powershell / elvish。",
-    cmd: "shardveil completions zsh --out ~/.zfunc/_shardveil && shardveil-s3 completions zsh --out ~/.zfunc/_shardveil-s3",
+    id: "selfhosted",
+    label: "附加安装自建 S3 服务端",
+    note: "可选附加功能：同时安装 shardveil 与零知识自建 S3 协议服务端 shardveil-s3（Windows 传 -Role both）。",
+    cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --role both",
   },
 ];
 
@@ -48,9 +48,9 @@ async function copyCmd() {
 
 <template>
   <section class="sv-section">
-    <h2 class="sv-section-title">一键安装（含默认 Shell 自动补全）</h2>
+    <h2 class="sv-section-title">一键安装（默认免自建 · 自动写入 Shell 补全）</h2>
     <p class="sv-section-sub">
-      全平台 8 目标 CI 预编译发行包（macOS ARM64/Intel · Linux x64/ARM64 glibc &amp; musl · Windows x64/ARM64），单条命令到位。
+      8 目标平台全自动 CI 预编译（macOS ARM64/Intel · Linux x64/ARM64 glibc &amp; musl · Windows x64/ARM64），开箱即连多云 S3。
     </p>
 
     <div

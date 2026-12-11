@@ -12,6 +12,7 @@
 //! - Multipart Upload (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`)
 //! - Automatic multipart threshold switching & jittered retry on 429/500/503.
 
+use crate::pacing::{DynamicRateConfig, DynamicRateController};
 use crate::sigv4::{aws_uri_encode, sha256_hex, sign_request_v4};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose};
@@ -115,10 +116,15 @@ pub struct S3Client {
     cfg: S3Config,
     http: Client,
     base_url: Url,
+    rate: DynamicRateController,
 }
 
 impl S3Client {
     pub fn new(cfg: S3Config) -> Result<Self> {
+        Self::with_rate_config(cfg, DynamicRateConfig::unlimited())
+    }
+
+    pub fn with_rate_config(cfg: S3Config, rate_cfg: DynamicRateConfig) -> Result<Self> {
         let base_url = Url::parse(&cfg.endpoint)
             .with_context(|| format!("invalid S3 endpoint URL '{}'", cfg.endpoint))?;
         let http = Client::builder()
@@ -131,11 +137,16 @@ impl S3Client {
             cfg,
             http,
             base_url,
+            rate: DynamicRateController::new(rate_cfg),
         })
     }
 
     pub fn config(&self) -> &S3Config {
         &self.cfg
+    }
+
+    pub fn rate_controller(&self) -> &DynamicRateController {
+        &self.rate
     }
 
     fn build_target(
@@ -210,6 +221,9 @@ impl S3Client {
         let max_retries = 4usize;
 
         for attempt in 0..max_retries {
+            self.rate.acquire(body.len() as u64).await;
+            let started = std::time::Instant::now();
+
             let signed = sign_request_v4(
                 method.as_str(),
                 &raw_path,
@@ -242,15 +256,40 @@ impl S3Client {
                 .with_context(|| format!("S3 {method} {raw_path} transport error"))?;
 
             let status = resp.status();
-            if (status == StatusCode::TOO_MANY_REQUESTS
-                || status == StatusCode::SERVICE_UNAVAILABLE
-                || status == StatusCode::INTERNAL_SERVER_ERROR)
-                && attempt + 1 < max_retries
+            let rtt = started.elapsed();
+
+            if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE
             {
-                let backoff = Duration::from_millis(80 * (1u64 << attempt));
+                let retry_after = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(Duration::from_secs);
+                self.rate.record_throttle(retry_after).await;
+                if attempt + 1 < max_retries {
+                    let backoff = retry_after
+                        .unwrap_or_else(|| Duration::from_millis(120 * (1u64 << attempt)));
+                    tokio::time::sleep(backoff).await;
+                    continue;
+                }
+                return Ok(resp);
+            }
+            if status == StatusCode::INTERNAL_SERVER_ERROR && attempt + 1 < max_retries {
+                let backoff = Duration::from_millis(100 * (1u64 << attempt));
                 tokio::time::sleep(backoff).await;
                 continue;
             }
+
+            let resp_bytes = resp
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            self.rate
+                .record_success(rtt, (body.len() as u64).saturating_add(resp_bytes))
+                .await;
             return Ok(resp);
         }
 

@@ -1,6 +1,6 @@
 ---
 title: "系统架构与威胁模型"
-description: "零知识 S3 中继架构、抗截获/抗回滚/抗流量分析威胁模型与生产部署拓扑"
+description: "零知识多云 S3 架构、抗截获/抗回滚/抗流量分析威胁模型与部署拓扑"
 ---
 # ShardVeil System Architecture
 
