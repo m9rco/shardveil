@@ -1,0 +1,30 @@
+[package]
+name = "shardveil-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ShardVeil E2E encrypted messaging, file drop, and TCP-over-S3 tunnel CLI & daemon."
+
+[[bin]]
+name = "shardveil"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+hex.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shardveil-core = { path = "../shardveil-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true

@@ -1,0 +1,955 @@
+//! `shardveil` — End-to-End Encrypted Covert S3 Communication & Tunnel CLI / Daemon.
+
+mod config;
+mod tunnel;
+
+use crate::config::{
+    ChannelProfile, list_channels, load_channel, load_cursor, load_identity,
+    load_or_create_identity, open_channel_from_profile, save_channel, save_cursor,
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose};
+use clap::{Parser, Subcommand};
+use shardveil_core::codebook::Codebook;
+use shardveil_core::identity::{ChannelPairingUri, PublicIdentity};
+use shardveil_core::idex::{EXT_TAG_MIGRATION_NOTE, IdexExtensionTlv, IdexMagic};
+use shardveil_core::pacing::{PacingConfig, PacingProfile};
+use shardveil_core::u5sv1::MessageKind;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use tracing::info;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "shardveil",
+    version,
+    about = "End-to-end covert encrypted communication & TCP tunnel over S3 (U5SV1 + AONT + Codebook + 8+4 Shards + 5-Magic .idex)."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Generate (or import) the local Ed25519 + X25519 identity keypair.
+    Init {
+        /// Overwrite existing local identity.
+        #[arg(long, default_value_t = false)]
+        force: bool,
+        /// Optional deterministic 32-byte base64 master seed (useful for recovery / CI).
+        #[arg(long)]
+        seed_b64: Option<String>,
+    },
+
+    /// Display the local SHA-256 identity fingerprint and shareable public identity line.
+    Fingerprint,
+
+    /// Manage paired S3 channels.
+    Channel {
+        #[command(subcommand)]
+        action: ChannelAction,
+    },
+
+    /// Send an E2E encrypted text message or file over a configured S3 channel.
+    Send {
+        /// Configured channel name.
+        channel: String,
+        /// Plaintext message body (omit when using --file).
+        message: Option<String>,
+        /// Send a file instead of a text message.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Override .idex 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
+        #[arg(long)]
+        magic: Option<String>,
+        /// Override concurrency pacing profile (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
+        /// Optional migration note TLV (attached when using U5S2C magic).
+        #[arg(long)]
+        note: Option<String>,
+        /// Emit structured JSON receipt.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Fetch and decrypt all unread commits from a channel's `.idex` pointer.
+    Recv {
+        /// Configured channel name.
+        channel: String,
+        /// Override starting epoch (default: persisted local cursor).
+        #[arg(long)]
+        from_epoch: Option<u64>,
+        /// Directory where received files (`MessageKind::File`) are saved.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Override pacing profile (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
+        /// Emit JSON lines.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Continuously watch a channel with adaptive jittered backoff and print/save incoming messages.
+    Watch {
+        /// Configured channel name.
+        channel: String,
+        /// Directory where received files are saved.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Override pacing profile (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
+        /// Emit JSON lines.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Inspect and authenticate the live `.idex` atomic pointer on S3.
+    Inspect {
+        /// Configured channel name.
+        channel: String,
+    },
+
+    /// Inspect, export, or generate custom hybrid assembly codebooks.
+    Codebook {
+        #[command(subcommand)]
+        action: CodebookAction,
+    },
+
+    /// Run a covert E2E TCP-over-S3 tunnel exit server (polls `<ns>/c2s`, replies on `<ns>/s2c`).
+    TunnelServer {
+        /// Configured channel name.
+        channel: String,
+        /// Local TCP target to forward to (e.g. `127.0.0.1:22`).
+        #[arg(long)]
+        target: String,
+        /// Pacing profile (default: performance for interactive tunneling).
+        #[arg(long, default_value = "performance")]
+        pacing: String,
+    },
+
+    /// Run a covert E2E TCP-over-S3 tunnel entry listener (sends on `<ns>/c2s`, polls `<ns>/s2c`).
+    TunnelClient {
+        /// Configured channel name.
+        channel: String,
+        /// Local listen address (e.g. `127.0.0.1:10022`).
+        #[arg(long, default_value = "127.0.0.1:10022")]
+        listen: SocketAddr,
+        /// Pacing profile (default: performance for interactive tunneling).
+        #[arg(long, default_value = "performance")]
+        pacing: String,
+    },
+
+    /// Benchmark full U5SV1 + AONT + Codebook + 8+4 Shards + S3 round-trip latency and throughput.
+    Bench {
+        /// Configured channel name.
+        channel: String,
+        /// Payload bytes per round.
+        #[arg(long, default_value_t = 4096)]
+        size: usize,
+        /// Number of round-trips to measure.
+        #[arg(long, default_value_t = 5)]
+        rounds: usize,
+        /// Pacing profile (stealth, balanced, performance).
+        #[arg(long, default_value = "balanced")]
+        pacing: String,
+    },
+
+    /// Generate a macOS LaunchAgent plist for running `shardveil watch` or `tunnel-server` in background.
+    InstallLaunchagent {
+        /// Configured channel name.
+        channel: String,
+        /// If set, runs `tunnel-server --target <addr>` instead of `watch`.
+        #[arg(long)]
+        tunnel_target: Option<String>,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+struct ChannelAddArgs {
+    /// Local profile name for this channel.
+    name: String,
+    /// Import coordinates & pinned peer key from a `shardveil://channel?...` pairing URI.
+    #[arg(long)]
+    uri: Option<String>,
+    #[arg(long)]
+    endpoint: Option<String>,
+    #[arg(long)]
+    bucket: Option<String>,
+    #[arg(long, default_value = "us-east-1")]
+    region: String,
+    #[arg(long, env = "SHARDVEIL_S3_ACCESS_KEY")]
+    access_key: String,
+    #[arg(long, env = "SHARDVEIL_S3_SECRET_KEY")]
+    secret_key: String,
+    /// Use virtual-host-style S3 URLs (`https://<bucket>.<host>`) instead of path-style.
+    #[arg(long, default_value_t = false)]
+    virtual_host_style: bool,
+    /// Logical channel ID bound into KDFs & AEAD AADs (defaults to channel profile name).
+    #[arg(long)]
+    channel_id: Option<String>,
+    /// S3 key namespace prefix (e.g. `prod/node-1`).
+    #[arg(long, default_value = "")]
+    namespace: String,
+    /// Peer public identity string (`shardveil-v1 <base64>`).
+    #[arg(long)]
+    peer: Option<String>,
+    /// Expected peer `SHA256:...` fingerprint (auto-computed if omitted with --peer).
+    #[arg(long)]
+    pin: Option<String>,
+    /// Optional Pre-Shared Key (UTF-8 string or `base64:<val>`).
+    #[arg(long)]
+    psk: Option<String>,
+    /// Optional path to a custom JSON codebook (uses built-in default dictionary if omitted).
+    #[arg(long)]
+    codebook: Option<String>,
+    /// Number of real shards (default: 8).
+    #[arg(long, default_value_t = 8)]
+    real_shards: u16,
+    /// Number of decoy shards (default: 4; total S3 shards = N-1 = 12).
+    #[arg(long, default_value_t = 4)]
+    decoy_shards: u16,
+    /// Stripe width in bytes for stripe interleaving (default: 64).
+    #[arg(long, default_value_t = 64)]
+    stripe_size: usize,
+    /// Minimum uniform shard quantum in bytes (default: 4096).
+    #[arg(long, default_value_t = 4096)]
+    min_shard_quantum: usize,
+    /// Preferred `.idex` 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
+    #[arg(long)]
+    magic: Option<String>,
+    /// Pacing profile (stealth, balanced, performance).
+    #[arg(long, default_value = "balanced")]
+    pacing: String,
+    /// Automatically prune expired shard epochs outside the `.idex` ring window.
+    #[arg(long, default_value_t = false)]
+    prune_old_epochs: bool,
+    /// Ensure target bucket exists on S3 immediately (`CreateBucket`).
+    #[arg(long, default_value_t = false)]
+    create_bucket: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum ChannelAction {
+    /// Add or update a paired S3 channel (via explicit flags or `--uri shardveil://channel?...`).
+    Add(Box<ChannelAddArgs>),
+
+    /// Export a `shardveil://channel?...` pairing URI advertising YOUR local public identity & pin.
+    Uri {
+        /// Channel name.
+        name: String,
+    },
+
+    /// List all configured channels.
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum CodebookAction {
+    /// Print built-in default codebook summary and SHA/BLAKE3 ID.
+    Info {
+        /// Optional path to inspect a custom codebook JSON file.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Export the built-in default hybrid assembly codebook to JSON.
+    Export {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Generate a fresh randomized bijective codebook JSON file.
+    Generate {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FilePayloadEnvelope {
+    filename: String,
+    size: usize,
+    blake3: String,
+    data_b64: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Init { force, seed_b64 } => {
+            let kp = load_or_create_identity(force, seed_b64.as_deref())?;
+            println!("Fingerprint : {}", kp.fingerprint());
+            println!("Public Line : {}", kp.public_line());
+        }
+
+        Commands::Fingerprint => {
+            let kp = load_identity()?;
+            println!("Fingerprint : {}", kp.fingerprint());
+            println!("Public Line : {}", kp.public_line());
+        }
+
+        Commands::Channel { action } => handle_channel_cmd(action).await?,
+
+        Commands::Send {
+            channel,
+            message,
+            file,
+            magic,
+            pacing,
+            note,
+            json,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let magic_ov = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let ch = open_channel_from_profile(&profile, kp, None, magic_ov, pacing_ov)?;
+
+            let (kind, body) = if let Some(path) = file {
+                let raw = std::fs::read(&path)
+                    .with_context(|| format!("read file '{}'", path.display()))?;
+                let fname = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "payload.bin".to_string());
+                let env = FilePayloadEnvelope {
+                    filename: fname,
+                    size: raw.len(),
+                    blake3: hex::encode(blake3::hash(&raw).as_bytes()),
+                    data_b64: general_purpose::STANDARD.encode(&raw),
+                };
+                (MessageKind::File, serde_json::to_vec(&env)?)
+            } else if let Some(msg) = message {
+                (MessageKind::Text, msg.into_bytes())
+            } else {
+                anyhow::bail!("provide either a message argument or --file <path>");
+            };
+
+            let exts = match note {
+                Some(n) => vec![IdexExtensionTlv {
+                    tag: EXT_TAG_MIGRATION_NOTE,
+                    critical: false,
+                    value: n.into_bytes(),
+                }],
+                None => Vec::new(),
+            };
+
+            let receipt = ch.send(kind, &body, exts).await?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "epoch": receipt.epoch,
+                        "generation": receipt.generation,
+                        "envelope_id": hex::encode(receipt.envelope_id),
+                        "idex_magic": receipt.idex_magic.as_str(),
+                        "idex_etag": receipt.idex_etag,
+                        "total_shards_sent": receipt.total_shards_sent,
+                        "real_shards": receipt.real_shards,
+                        "decoy_shards": receipt.decoy_shards,
+                        "per_shard_bytes": receipt.per_shard_bytes,
+                        "elapsed_ms": receipt.elapsed_ms,
+                        "cas_retries": receipt.cas_retries,
+                    })
+                );
+            } else {
+                println!(
+                    "Sent epoch={} magic={} shards={} ({} real + {} decoy, {} B/shard) etag={} in {} ms",
+                    receipt.epoch,
+                    receipt.idex_magic.as_str(),
+                    receipt.total_shards_sent,
+                    receipt.real_shards,
+                    receipt.decoy_shards,
+                    receipt.per_shard_bytes,
+                    receipt.idex_etag,
+                    receipt.elapsed_ms
+                );
+            }
+        }
+
+        Commands::Recv {
+            channel,
+            from_epoch,
+            out_dir,
+            pacing,
+            json,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov)?;
+            let mut cursor = load_cursor(&channel)?;
+            let start_epoch = from_epoch.unwrap_or(cursor.last_epoch);
+            let etag_hint = if from_epoch.is_some() {
+                None
+            } else {
+                cursor.last_etag.as_deref()
+            };
+
+            let (envelopes, new_epoch, new_etag, _) =
+                ch.receive_since(start_epoch, etag_hint).await?;
+            for env in &envelopes {
+                emit_received_envelope(env, out_dir.as_deref(), json)?;
+            }
+            if new_epoch > cursor.last_epoch || new_etag != cursor.last_etag {
+                cursor.last_epoch = new_epoch;
+                cursor.last_etag = new_etag;
+                save_cursor(&channel, cursor)?;
+            }
+            if envelopes.is_empty() && !json {
+                eprintln!("No new epochs after #{start_epoch}.");
+            }
+        }
+
+        Commands::Watch {
+            channel,
+            out_dir,
+            pacing,
+            json,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov)?;
+            let mut cursor = load_cursor(&channel)?;
+            let mut idle = 0u32;
+
+            info!(channel = %channel, after_epoch = cursor.last_epoch, "Watching ShardVeil channel");
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    res = ch.receive_since(cursor.last_epoch, cursor.last_etag.as_deref()) => {
+                        match res {
+                            Ok((envelopes, new_epoch, new_etag, _)) => {
+                                if envelopes.is_empty() {
+                                    idle = idle.saturating_add(1);
+                                } else {
+                                    idle = 0;
+                                    for env in &envelopes {
+                                        emit_received_envelope(env, out_dir.as_deref(), json)?;
+                                    }
+                                    cursor.last_epoch = new_epoch;
+                                    cursor.last_etag = new_etag;
+                                    save_cursor(&channel, cursor.clone())?;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("watch error: {e:#}");
+                                idle = idle.saturating_add(1);
+                            }
+                        }
+                        let delay = ch.options().pacing.sample_poll_delay(idle);
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            }
+        }
+
+        Commands::Inspect { channel } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            match ch.inspect_idex().await? {
+                None => println!(
+                    "Channel '{channel}' has no .idex pointer yet ({}).",
+                    ch.idex_key()
+                ),
+                Some(insp) => {
+                    let c = &insp.document.current;
+                    println!("S3 Key          : {}", insp.s3_key);
+                    println!("ETag            : {}", insp.etag);
+                    println!("Raw .idex Size  : {} bytes", insp.raw_bytes_len);
+                    println!("5-Byte Magic    : {}", insp.magic.as_str());
+                    println!(
+                        "Epoch / Gen     : {} / {}",
+                        c.epoch, insp.document.generation
+                    );
+                    println!(
+                        "Shard Geometry  : {} real + {} decoy = {} (N-1), N={}, stripe={}B",
+                        c.geometry.real_shards,
+                        c.geometry.decoy_shards,
+                        c.geometry.shard_count(),
+                        c.geometry.total_objects_n(),
+                        c.geometry.stripe_size
+                    );
+                    println!("AONT Length     : {} bytes", c.aont_len);
+                    println!("Codebook ID     : {}", hex::encode(c.codebook_id));
+                    println!(
+                        "Prev .idex Hash : {}",
+                        hex::encode(insp.document.prev_idex_hash)
+                    );
+                    println!("Shard Root Hash : {}", hex::encode(c.shard_root_hash));
+                    println!(
+                        "History Ring    : {} prior commits",
+                        insp.document.history.len()
+                    );
+                    println!("TLV Extensions  : {}", insp.document.extensions.len());
+                }
+            }
+        }
+
+        Commands::Codebook { action } => match action {
+            CodebookAction::Info { file } => {
+                let cb = match file {
+                    Some(p) => Codebook::from_json(&std::fs::read_to_string(&p)?)?,
+                    None => Codebook::builtin(),
+                };
+                println!("Codebook Name   : {}", cb.name());
+                println!("Codebook ID     : {}", cb.id_hex());
+                println!("Version         : {}", cb.spec().version);
+                println!(
+                    "S-Box Pages     : {} bijective 256-byte pages",
+                    cb.spec().sbox_pages.len()
+                );
+                println!("S3 Prefixes     : {}", cb.spec().prefixes.len());
+                println!("MIME Extensions : {}", cb.spec().extensions.len());
+                println!("Container Tags  : {}", cb.spec().container_tags.len());
+            }
+            CodebookAction::Export { out } => {
+                let json = Codebook::builtin().to_json_pretty()?;
+                match out {
+                    Some(p) => {
+                        std::fs::write(&p, json)?;
+                        println!("Exported built-in codebook to {}", p.display());
+                    }
+                    None => println!("{json}"),
+                }
+            }
+            CodebookAction::Generate { name, out } => {
+                let mut seed = [0u8; 32];
+                rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut seed);
+                let cb = Codebook::from_seed(name, &seed)?;
+                std::fs::write(&out, cb.to_json_pretty()?)?;
+                println!(
+                    "Generated custom bijective codebook '{}' (id={}) -> {}",
+                    cb.name(),
+                    cb.id_hex(),
+                    out.display()
+                );
+            }
+        },
+
+        Commands::TunnelServer {
+            channel,
+            target,
+            pacing,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let pacing_cfg = PacingProfile::parse(&pacing)?.into_config();
+            let base_ns = profile.namespace.trim_matches('/');
+            let c2s_ns = join_ns(base_ns, "c2s");
+            let s2c_ns = join_ns(base_ns, "s2c");
+
+            let rx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp.clone(),
+                Some(c2s_ns),
+                Some(IdexMagic::Sv5mp),
+                Some(pacing_cfg.clone()),
+            )?);
+            let tx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp,
+                Some(s2c_ns),
+                Some(IdexMagic::Sv5mp),
+                Some(pacing_cfg),
+            )?);
+            tunnel::run_tunnel_server(rx_ch, tx_ch, target).await?;
+        }
+
+        Commands::TunnelClient {
+            channel,
+            listen,
+            pacing,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let pacing_cfg = PacingProfile::parse(&pacing)?.into_config();
+            let base_ns = profile.namespace.trim_matches('/');
+            let c2s_ns = join_ns(base_ns, "c2s");
+            let s2c_ns = join_ns(base_ns, "s2c");
+
+            let tx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp.clone(),
+                Some(c2s_ns),
+                Some(IdexMagic::Sv5mp),
+                Some(pacing_cfg.clone()),
+            )?);
+            let rx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp,
+                Some(s2c_ns),
+                Some(IdexMagic::Sv5mp),
+                Some(pacing_cfg),
+            )?);
+            tunnel::run_tunnel_client(tx_ch, rx_ch, listen).await?;
+        }
+
+        Commands::Bench {
+            channel,
+            size,
+            rounds,
+            pacing,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let pacing_cfg: PacingConfig = PacingProfile::parse(&pacing)?.into_config();
+            let ch = open_channel_from_profile(
+                &profile,
+                kp,
+                Some(join_ns(profile.namespace.trim_matches('/'), "bench")),
+                None,
+                Some(pacing_cfg),
+            )?;
+
+            let payload = vec![0x5Au8; size];
+            let mut latencies = Vec::with_capacity(rounds);
+            for r in 0..rounds {
+                let t0 = Instant::now();
+                let rec = ch.send(MessageKind::Binary, &payload, vec![]).await?;
+                let ms = t0.elapsed().as_millis();
+                latencies.push(ms);
+                println!(
+                    "round {:>2}/{}: epoch={} shards={} ({} B/shard) latency={} ms",
+                    r + 1,
+                    rounds,
+                    rec.epoch,
+                    rec.total_shards_sent,
+                    rec.per_shard_bytes,
+                    ms
+                );
+            }
+            latencies.sort_unstable();
+            let avg = latencies.iter().sum::<u128>() as f64 / (latencies.len().max(1) as f64);
+            let p50 = latencies[latencies.len() / 2];
+            let p95 =
+                latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)];
+            println!(
+                "Summary (profile={pacing}, payload={size} B): avg={avg:.1} ms, p50={p50} ms, p95={p95} ms"
+            );
+        }
+
+        Commands::InstallLaunchagent {
+            channel,
+            tunnel_target,
+        } => {
+            let exe = std::env::current_exe().context("resolve shardveil executable path")?;
+            let home = std::env::var("HOME").context("HOME not set")?;
+            let plist_dir = PathBuf::from(&home).join("Library/LaunchAgents");
+            std::fs::create_dir_all(&plist_dir)?;
+            let label = format!("dev.shardveil.agent.{channel}");
+            let plist_path = plist_dir.join(format!("{label}.plist"));
+
+            let args_xml = if let Some(target) = tunnel_target {
+                format!(
+                    "    <string>{}</string>\n    <string>tunnel-server</string>\n    <string>{}</string>\n    <string>--target</string>\n    <string>{}</string>",
+                    exe.display(),
+                    channel,
+                    target
+                )
+            } else {
+                format!(
+                    "    <string>{}</string>\n    <string>watch</string>\n    <string>{}</string>",
+                    exe.display(),
+                    channel
+                )
+            };
+
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/{label}.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/{label}.err.log</string>
+</dict>
+</plist>
+"#
+            );
+            std::fs::write(&plist_path, plist)?;
+            println!("Wrote LaunchAgent plist to {}", plist_path.display());
+            println!("Load with: launchctl load -w {}", plist_path.display());
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
+    match action {
+        ChannelAction::Add(args) => {
+            let ChannelAddArgs {
+                name,
+                uri,
+                endpoint,
+                bucket,
+                region,
+                access_key,
+                secret_key,
+                virtual_host_style,
+                channel_id,
+                namespace,
+                peer,
+                pin,
+                psk,
+                codebook,
+                real_shards,
+                decoy_shards,
+                stripe_size,
+                min_shard_quantum,
+                magic,
+                pacing,
+                prune_old_epochs,
+                create_bucket,
+            } = *args;
+            let parsed_uri = uri.as_deref().map(ChannelPairingUri::parse).transpose()?;
+
+            let endpoint = endpoint
+                .or_else(|| parsed_uri.as_ref().map(|u| u.endpoint.clone()))
+                .context("--endpoint is required (or pass --uri)")?;
+            let bucket = bucket
+                .or_else(|| parsed_uri.as_ref().map(|u| u.bucket.clone()))
+                .context("--bucket is required (or pass --uri)")?;
+            let region = parsed_uri
+                .as_ref()
+                .map(|u| u.region.clone())
+                .unwrap_or(region);
+            let channel_id = channel_id
+                .or_else(|| parsed_uri.as_ref().map(|u| u.channel.clone()))
+                .unwrap_or_else(|| name.clone());
+            let peer_identity = peer
+                .or_else(|| parsed_uri.as_ref().map(|u| u.peer_identity.clone()))
+                .context("--peer is required (or pass --uri)")?;
+
+            let parsed_peer = PublicIdentity::from_line(&peer_identity)?;
+            let peer_pin = pin
+                .or_else(|| parsed_uri.as_ref().map(|u| u.peer_pin.clone()))
+                .unwrap_or_else(|| parsed_peer.fingerprint());
+            parsed_peer.verify_fingerprint(&peer_pin)?;
+
+            let psk_b64 = if let Some(raw_psk) = psk {
+                if let Some(b64) = raw_psk.strip_prefix("base64:") {
+                    Some(b64.to_string())
+                } else {
+                    Some(general_purpose::STANDARD.encode(raw_psk.as_bytes()))
+                }
+            } else {
+                parsed_uri.and_then(|u| u.psk_b64)
+            };
+
+            let idex_magic = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
+            let pacing_profile = PacingProfile::parse(&pacing)?;
+
+            let profile = ChannelProfile {
+                name: name.clone(),
+                endpoint,
+                bucket,
+                region,
+                access_key,
+                secret_key,
+                force_path_style: !virtual_host_style,
+                channel_id,
+                namespace,
+                peer_identity,
+                peer_pin: peer_pin.clone(),
+                psk_b64,
+                codebook_path: codebook,
+                real_shards,
+                decoy_shards,
+                stripe_size,
+                min_shard_quantum,
+                idex_magic,
+                pacing: pacing_profile,
+                prune_old_epochs,
+            };
+
+            // Validate full channel initialization before persisting
+            let kp = load_identity()?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            if create_bucket {
+                ch.s3().ensure_bucket().await?;
+            }
+            save_channel(profile)?;
+            println!(
+                "Saved channel '{name}' (peer pin={peer_pin}, shards={} real + {} decoy = N-1={})",
+                real_shards,
+                decoy_shards,
+                real_shards + decoy_shards
+            );
+        }
+
+        ChannelAction::Uri { name } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&name)?;
+            let uri = ChannelPairingUri {
+                endpoint: profile.endpoint,
+                bucket: profile.bucket,
+                region: profile.region,
+                channel: profile.channel_id,
+                peer_identity: kp.public_line(),
+                peer_pin: kp.fingerprint(),
+                psk_b64: profile.psk_b64,
+            };
+            println!("{}", uri.encode());
+        }
+
+        ChannelAction::List => {
+            let channels = list_channels()?;
+            if channels.is_empty() {
+                println!("No channels configured. Run `shardveil channel add ...`");
+            } else {
+                for ch in channels {
+                    println!(
+                        "{:<16} bucket={:<18} ns={:<14} shards={}+{} pacing={:?} pin={}",
+                        ch.name,
+                        ch.bucket,
+                        if ch.namespace.is_empty() {
+                            "/"
+                        } else {
+                            &ch.namespace
+                        },
+                        ch.real_shards,
+                        ch.decoy_shards,
+                        ch.pacing,
+                        ch.peer_pin
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_received_envelope(
+    env: &shardveil_core::transport::ReceivedEnvelope,
+    out_dir: Option<&std::path::Path>,
+    json: bool,
+) -> Result<()> {
+    match env.message.kind {
+        MessageKind::File => {
+            let f: FilePayloadEnvelope =
+                serde_json::from_slice(&env.message.body).context("parse file payload")?;
+            let raw = general_purpose::STANDARD.decode(&f.data_b64)?;
+            let actual_hash = hex::encode(blake3::hash(&raw).as_bytes());
+            ensure!(
+                actual_hash == f.blake3,
+                "received file BLAKE3 checksum mismatch"
+            );
+            let safe_name = std::path::Path::new(&f.filename)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("epoch-{}.bin", env.epoch));
+            let saved_path = if let Some(dir) = out_dir {
+                std::fs::create_dir_all(dir)?;
+                let p = dir.join(&safe_name);
+                std::fs::write(&p, &raw)?;
+                Some(p.display().to_string())
+            } else {
+                None
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "epoch": env.epoch,
+                        "magic": env.magic.as_str(),
+                        "kind": "file",
+                        "filename": safe_name,
+                        "size": raw.len(),
+                        "blake3": actual_hash,
+                        "saved_path": saved_path,
+                        "shards_fetched": env.shards_fetched,
+                        "decoys_verified": env.decoys_verified,
+                    })
+                );
+            } else {
+                println!(
+                    "[epoch={} magic={} shards={} decoys_verified={}] FILE {} ({} bytes){}",
+                    env.epoch,
+                    env.magic.as_str(),
+                    env.shards_fetched,
+                    env.decoys_verified,
+                    safe_name,
+                    raw.len(),
+                    saved_path
+                        .as_deref()
+                        .map(|p| format!(" -> {p}"))
+                        .unwrap_or_default()
+                );
+            }
+        }
+        _ => {
+            let text = String::from_utf8_lossy(&env.message.body);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "epoch": env.epoch,
+                        "magic": env.magic.as_str(),
+                        "kind": format!("{:?}", env.message.kind),
+                        "timestamp_ms": env.message.timestamp_ms,
+                        "shards_fetched": env.shards_fetched,
+                        "decoys_verified": env.decoys_verified,
+                        "body": text,
+                    })
+                );
+            } else {
+                println!(
+                    "[epoch={} magic={} shards={} decoys_verified={}] {}",
+                    env.epoch,
+                    env.magic.as_str(),
+                    env.shards_fetched,
+                    env.decoys_verified,
+                    text
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn join_ns(base: &str, suffix: &str) -> String {
+    if base.is_empty() {
+        suffix.to_string()
+    } else {
+        format!("{base}/{suffix}")
+    }
+}

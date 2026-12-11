@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: shardveil-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: shardveil-linux-aarch64.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: shardveil-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} --bins
+      - name: Package tarball (Linux)
+        if: runner.os != 'Windows'
+        run: |
+          rm -rf dist/pkg
+          mkdir -p dist/pkg
+          cp target/${{ matrix.target }}/release/shardveil dist/pkg/
+          cp target/${{ matrix.target }}/release/shardveil-s3 dist/pkg/
+          tar -czf dist/${{ matrix.archive }} -C dist/pkg shardveil shardveil-s3
+      - name: Package zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist/pkg
+          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/shardveil.exe dist/pkg/
+          Copy-Item target/${{ matrix.target }}/release/shardveil-s3.exe dist/pkg/
+          Copy-Item install.ps1 dist/pkg/
+          Compress-Archive -Path dist/pkg/* -DestinationPath dist/${{ matrix.archive }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/${{ matrix.archive }}
+
+  build-apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build macOS release binaries (aarch64 & x86_64)
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin --bins
+          cargo build --release --locked --target x86_64-apple-darwin --bins
+      - name: Package macOS tarballs
+        run: |
+          mkdir -p dist
+          for pair in "aarch64-apple-darwin:shardveil-macos-aarch64.tar.gz" "x86_64-apple-darwin:shardveil-macos-x86_64.tar.gz"; do
+            target="${pair%%:*}"
+            archive="${pair##*:}"
+            rm -rf dist/pkg
+            mkdir -p dist/pkg
+            cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-s3" dist/pkg/
+            tar -czf "dist/${archive}" -C dist/pkg shardveil shardveil-s3
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-artifacts
+          path: |
+            dist/shardveil-macos-aarch64.tar.gz
+            dist/shardveil-macos-x86_64.tar.gz
+
+  publish:
+    needs: [build-rust, build-apple]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Copy install scripts and generate SHA256SUMS
+        run: |
+          cp install.sh artifacts/install.sh
+          cp install.ps1 artifacts/install.ps1
+          (cd artifacts && sha256sum shardveil-*.tar.gz shardveil-*.zip > SHA256SUMS)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

@@ -1,0 +1,267 @@
+//! Persistent local identity, channel profiles, and `.idex` cursor store (`~/.config/shardveil`).
+
+use anyhow::{Context, Result, anyhow};
+use base64::{Engine, engine::general_purpose};
+use serde::{Deserialize, Serialize};
+use shardveil_core::codebook::Codebook;
+use shardveil_core::identity::{IdentityKeyPair, PublicIdentity};
+use shardveil_core::idex::IdexMagic;
+use shardveil_core::pacing::{PacingConfig, PacingProfile};
+use shardveil_core::s3_client::{S3Client, S3Config};
+use shardveil_core::shard::ShardGeometry;
+use shardveil_core::transport::{ChannelOptions, ShardVeilChannel};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredIdentity {
+    pub master_seed_b64: String,
+    pub public_line: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelProfile {
+    pub name: String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    pub access_key: String,
+    pub secret_key: String,
+    #[serde(default = "default_true")]
+    pub force_path_style: bool,
+    pub channel_id: String,
+    #[serde(default)]
+    pub namespace: String,
+    pub peer_identity: String,
+    pub peer_pin: String,
+    #[serde(default)]
+    pub psk_b64: Option<String>,
+    #[serde(default)]
+    pub codebook_path: Option<String>,
+    #[serde(default = "default_real")]
+    pub real_shards: u16,
+    #[serde(default = "default_decoy")]
+    pub decoy_shards: u16,
+    #[serde(default = "default_stripe")]
+    pub stripe_size: usize,
+    #[serde(default = "default_quantum")]
+    pub min_shard_quantum: usize,
+    #[serde(default)]
+    pub idex_magic: Option<IdexMagic>,
+    #[serde(default = "default_pacing")]
+    pub pacing: PacingProfile,
+    #[serde(default)]
+    pub prune_old_epochs: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_real() -> u16 {
+    8
+}
+fn default_decoy() -> u16 {
+    4
+}
+fn default_stripe() -> usize {
+    64
+}
+fn default_quantum() -> usize {
+    4096
+}
+fn default_pacing() -> PacingProfile {
+    PacingProfile::Balanced
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelCursor {
+    pub last_epoch: u64,
+    pub last_etag: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ChannelsFile {
+    channels: BTreeMap<String, ChannelProfile>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CursorsFile {
+    cursors: BTreeMap<String, ChannelCursor>,
+}
+
+pub fn config_dir() -> Result<PathBuf> {
+    if let Ok(custom) = std::env::var("SHARDVEIL_CONFIG_DIR")
+        && !custom.trim().is_empty()
+    {
+        return Ok(PathBuf::from(custom));
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .context("cannot determine home directory; set SHARDVEIL_CONFIG_DIR")?;
+    Ok(PathBuf::from(home).join(".config").join("shardveil"))
+}
+
+pub fn ensure_config_dir() -> Result<PathBuf> {
+    let dir = config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
+pub fn load_or_create_identity(force_new: bool, seed_b64: Option<&str>) -> Result<IdentityKeyPair> {
+    let dir = ensure_config_dir()?;
+    let path = dir.join("identity.json");
+
+    if !force_new && seed_b64.is_none() && path.exists() {
+        return load_identity();
+    }
+
+    let kp = match seed_b64 {
+        Some(s) => IdentityKeyPair::from_master_seed_b64(s)?,
+        None => IdentityKeyPair::generate(),
+    };
+    let stored = StoredIdentity {
+        master_seed_b64: kp.master_seed_b64(),
+        public_line: kp.public_line(),
+        fingerprint: kp.fingerprint(),
+    };
+    write_secret_json(&path, &stored)?;
+    Ok(kp)
+}
+
+pub fn load_identity() -> Result<IdentityKeyPair> {
+    let path = config_dir()?.join("identity.json");
+    let raw = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "identity not found at {}; run `shardveil init` first",
+            path.display()
+        )
+    })?;
+    let stored: StoredIdentity = serde_json::from_str(&raw).context("parse identity.json")?;
+    IdentityKeyPair::from_master_seed_b64(&stored.master_seed_b64)
+}
+
+pub fn list_channels() -> Result<Vec<ChannelProfile>> {
+    let file = load_channels_file()?;
+    Ok(file.channels.into_values().collect())
+}
+
+pub fn load_channel(name: &str) -> Result<ChannelProfile> {
+    let file = load_channels_file()?;
+    file.channels
+        .get(name)
+        .cloned()
+        .ok_or_else(|| anyhow!("channel '{name}' not found; add it with `shardveil channel add`"))
+}
+
+pub fn save_channel(profile: ChannelProfile) -> Result<()> {
+    let dir = ensure_config_dir()?;
+    let mut file = load_channels_file().unwrap_or_default();
+    file.channels.insert(profile.name.clone(), profile);
+    write_secret_json(&dir.join("channels.json"), &file)
+}
+
+pub fn load_cursor(channel_name: &str) -> Result<ChannelCursor> {
+    let path = config_dir()?.join("cursors.json");
+    if !path.exists() {
+        return Ok(ChannelCursor::default());
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let file: CursorsFile = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(file.cursors.get(channel_name).cloned().unwrap_or_default())
+}
+
+pub fn save_cursor(channel_name: &str, cursor: ChannelCursor) -> Result<()> {
+    let dir = ensure_config_dir()?;
+    let path = dir.join("cursors.json");
+    let mut file: CursorsFile = if path.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&path)?).unwrap_or_default()
+    } else {
+        CursorsFile::default()
+    };
+    file.cursors.insert(channel_name.to_string(), cursor);
+    write_secret_json(&path, &file)
+}
+
+/// Construct a live `ShardVeilChannel` from a saved `ChannelProfile` with optional overrides.
+pub fn open_channel_from_profile(
+    profile: &ChannelProfile,
+    local: IdentityKeyPair,
+    namespace_override: Option<String>,
+    magic_override: Option<IdexMagic>,
+    pacing_override: Option<PacingConfig>,
+) -> Result<ShardVeilChannel> {
+    let peer = PublicIdentity::from_line(&profile.peer_identity)?;
+    peer.verify_fingerprint(&profile.peer_pin)?;
+
+    let psk = match &profile.psk_b64 {
+        Some(b64) if !b64.is_empty() => Some(
+            general_purpose::STANDARD
+                .decode(b64.trim())
+                .context("invalid base64 PSK")?,
+        ),
+        _ => None,
+    };
+
+    let codebook = match &profile.codebook_path {
+        Some(p) if !p.is_empty() => {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("read custom codebook at '{p}'"))?;
+            Arc::new(Codebook::from_json(&text)?)
+        }
+        _ => Arc::new(Codebook::builtin()),
+    };
+
+    let s3 = S3Client::new(S3Config {
+        endpoint: profile.endpoint.clone(),
+        bucket: profile.bucket.clone(),
+        region: profile.region.clone(),
+        access_key: profile.access_key.clone(),
+        secret_key: profile.secret_key.clone(),
+        force_path_style: profile.force_path_style,
+        multipart_threshold: 5 * 1024 * 1024,
+        multipart_part_size: 5 * 1024 * 1024,
+    })?;
+
+    let ns = namespace_override.unwrap_or_else(|| profile.namespace.clone());
+    let mut opts = ChannelOptions::new(&profile.channel_id, ns);
+    opts.psk = psk;
+    opts.codebook = codebook;
+    opts.geometry = ShardGeometry {
+        real_shards: profile.real_shards,
+        decoy_shards: profile.decoy_shards,
+        stripe_size: profile.stripe_size,
+        min_shard_quantum: profile.min_shard_quantum,
+    };
+    opts.idex_magic = magic_override.or(profile.idex_magic);
+    opts.pacing = pacing_override.unwrap_or_else(|| profile.pacing.into_config());
+    opts.prune_old_epochs = profile.prune_old_epochs;
+
+    ShardVeilChannel::new(s3, local, peer, opts)
+}
+
+fn load_channels_file() -> Result<ChannelsFile> {
+    let path = config_dir()?.join("channels.json");
+    if !path.exists() {
+        return Ok(ChannelsFile::default());
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    serde_json::from_str(&raw).context("parse channels.json")
+}
+
+fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let body = serde_json::to_string_pretty(value)?;
+    std::fs::write(path, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}

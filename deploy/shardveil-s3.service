@@ -1,0 +1,24 @@
+[Unit]
+Description=ShardVeil Zero-Knowledge S3 Relay Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shardveil
+Group=shardveil
+EnvironmentFile=-/etc/shardveil/s3.env
+ExecStart=/usr/local/bin/shardveil-s3 \
+  --listen 127.0.0.1:9000 \
+  --data-dir /var/lib/shardveil-s3 \
+  --bucket telemetry-prod \
+  --ttl-secs 86400
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/shardveil-s3
+
+[Install]
+WantedBy=multi-user.target

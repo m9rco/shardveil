@@ -1,0 +1,23 @@
+services:
+  shardveil-s3:
+    image: rust:1-slim
+    working_dir: /app
+    volumes:
+      - ..:/app
+      - shardveil-s3-data:/var/lib/shardveil-s3
+    command: >
+      sh -c "cargo build --release --bin shardveil-s3 &&
+             exec ./target/release/shardveil-s3
+               --listen 0.0.0.0:9000
+               --data-dir /var/lib/shardveil-s3
+               --bucket telemetry-prod
+               --ttl-secs 86400"
+    environment:
+      SHARDVEIL_S3_ACCESS_KEY: ${SHARDVEIL_S3_ACCESS_KEY:-shardveil}
+      SHARDVEIL_S3_SECRET_KEY: ${SHARDVEIL_S3_SECRET_KEY:-change-me-strong-secret}
+    ports:
+      - "127.0.0.1:9000:9000"
+    restart: unless-stopped
+
+volumes:
+  shardveil-s3-data:

@@ -1,0 +1,12 @@
+<service>
+  <id>shardveil-agent</id>
+  <name>ShardVeil Agent</name>
+  <description>ShardVeil E2E Covert S3 Communication &amp; Tunnel Daemon</description>
+  <executable>%BASE%\shardveil.exe</executable>
+  <arguments>watch ops</arguments>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>3</keepFiles>
+  </log>
+  <onfailure action="restart" delay="5 sec"/>
+</service>
