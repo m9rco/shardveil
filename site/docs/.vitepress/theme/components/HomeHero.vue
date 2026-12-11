@@ -27,19 +27,19 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
 
         <div class="sv-badge-row">
           <span class="sv-pill">U5SV1 DOUBLE-AEAD</span>
-          <span class="sv-pill sv-pill--emerald">MULTI-CLOUD RS + AIMD</span>
-          <span class="sv-pill sv-pill--amber">5-MAGIC .IDEX CAS</span>
+          <span class="sv-pill sv-pill--emerald">MULTI-CLOUD P2P + RS</span>
+          <span class="sv-pill sv-pill--amber">iOS 17+ &amp; macOS 14+</span>
         </div>
 
         <p class="sv-hero-lead">
-          <strong>默认免自建服务器</strong>——直接复用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2
-          等公有云桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。内置四档安全/性能模式（<code>ghost</code> / <code>balanced</code> / <code>resilient</code> / <code>turbo</code>）与动态 AIMD 速率/费用护栏，并可选附带自建零知识 S3 服务端 <code>shardveil-s3</code>。
+          <strong>默认公有云点对点中继，免自建服务器</strong>——直接复用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2
+          等云厂商桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。内置四档安全/性能模式（<code>ghost</code> / <code>balanced</code> / <code>resilient</code> / <code>turbo</code>）、动态 AIMD 速率与费用护栏、原生 <strong>iOS / macOS Swift 伴侣端</strong>，自建 <code>shardveil-s3</code> 仅作可选附加功能。
         </p>
 
         <div class="sv-cta-row">
           <a class="sv-btn sv-btn--primary" :href="withBase('/guide/quickstart')">快速上手 &amp; 一键安装</a>
+          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/apple-companion')">iOS / macOS 伴侣端</a>
           <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/modes-and-rate-control')">模式与动态限速</a>
-          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/protocol')">协议规范 v1</a>
         </div>
       </div>
 

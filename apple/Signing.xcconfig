@@ -1,0 +1,4 @@
+// Local signing overrides (gitignored). Copy to LocalSigning.xcconfig to sign with your Apple Developer team.
+// DEVELOPMENT_TEAM = YOURTEAMID
+// PRODUCT_BUNDLE_IDENTIFIER = com.yourname.shardveil
+#include? "LocalSigning.xcconfig"

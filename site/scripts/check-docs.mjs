@@ -40,6 +40,9 @@ if (process.argv.includes("--verify-build")) {
     if (content.length < 500) {
       throw new Error(`Built HTML unexpectedly small (${content.length} B): ${htmlFile}`);
     }
+    if (content.includes("&lt;div class=\"sv-")) {
+      throw new Error(`Found accidental Markdown-escaped raw HTML block in ${htmlFile}`);
+    }
   }
   console.log(`[check-docs] Verified ${expectedHtml.length} built HTML pages in ${distDir}.`);
 }

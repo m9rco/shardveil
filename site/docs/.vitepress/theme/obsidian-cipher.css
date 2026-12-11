@@ -255,43 +255,78 @@
 
 .sv-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.1rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.05rem;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
+  .sv-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
   .sv-cards {
     grid-template-columns: 1fr;
   }
 }
 
 .sv-card {
-  display: block;
+  display: flex;
+  flex-direction: column;
   text-decoration: none !important;
   color: inherit !important;
   border-radius: 16px;
   border: 1px solid var(--sv-card-border);
   background: var(--sv-card-bg);
-  padding: 1.35rem 1.3rem;
-  transition: transform 0.18s ease, border-color 0.18s ease;
+  padding: 1.25rem 1.2rem;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .sv-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
   border-color: var(--vp-c-brand-1);
+  box-shadow: 0 12px 28px rgba(6, 182, 212, 0.14);
 }
 
-.sv-card h3 {
-  margin: 0 0 0.45rem;
-  font-size: 1.05rem;
+.sv-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.7rem;
+}
+
+.sv-card-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.sv-card-tag {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.66rem;
   font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 0.2rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(6, 182, 212, 0.1);
+  color: var(--vp-c-brand-1);
 }
 
-.sv-card p {
-  margin: 0;
-  font-size: 0.89rem;
-  line-height: 1.6;
-  color: var(--sv-text-muted);
+.sv-card-title {
+  margin: 0 0 0.45rem !important;
+  font-size: 1rem !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+  border: none !important;
+  padding: 0 !important;
+}
+
+.sv-card-desc {
+  margin: 0 !important;
+  font-size: 0.85rem !important;
+  line-height: 1.6 !important;
+  color: var(--sv-text-muted) !important;
 }
 
 .sv-mermaid-box {

@@ -16,6 +16,10 @@ export const sidebar = {
         {
           "text": "CLI 命令与 Shell 补全",
           "link": "/guide/cli-reference"
+        },
+        {
+          "text": "iOS / macOS 原生伴侣端",
+          "link": "/guide/apple-companion"
         }
       ]
     },

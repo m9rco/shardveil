@@ -13,6 +13,10 @@ export const nav = [
     "link": "/guide/modes-and-rate-control"
   },
   {
+    "text": "iOS / macOS",
+    "link": "/guide/apple-companion"
+  },
+  {
     "text": "多云与 RS",
     "link": "/guide/reed-solomon-multibucket"
   },

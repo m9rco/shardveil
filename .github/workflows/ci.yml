@@ -35,6 +35,8 @@ jobs:
         run: |
           sh -n install.sh
           bash -n scripts/test-e2e.sh
+          bash -n scripts/test-apple-parity.sh
+          bash -n scripts/build-apple.sh
           pwsh -NoProfile -Command '
             $tokens = $null
             $errors = $null
@@ -259,16 +261,38 @@ jobs:
             dist/shardveil-windows-x86_64.zip
             dist/shardveil-windows-aarch64.zip
 
+  apple-companion:
+    name: Apple Native Companion (Swift Parity + iOS IPA + macOS App)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Run ShardVeilKit unit tests & Live Rust <-> Swift cross-language parity
+        run: ./scripts/test-apple-parity.sh
+      - name: Build unsigned iOS 17+ IPA & Universal macOS 14+ App
+        run: |
+          ./scripts/build-apple.sh ipa
+          ./scripts/build-apple.sh macos-zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-companion
+          path: |
+            apple/dist/ShardVeil-iOS-unsigned.ipa
+            apple/dist/ShardVeil-macOS.zip
+
   verify-artifacts:
     name: Verify Multi-Platform Artifacts & SHA256SUMS
-    needs: [lint-and-e2e, docs-site, build-linux, build-macos, build-windows]
+    needs: [lint-and-e2e, docs-site, build-linux, build-macos, build-windows, apple-companion]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate and verify SHA256SUMS across all 8 platform builds
+      - name: Generate and verify SHA256SUMS across all 10 platform builds
         run: |
           cd artifacts
           ls -lh
@@ -280,10 +304,12 @@ jobs:
             shardveil-macos-aarch64.tar.gz \
             shardveil-macos-x86_64.tar.gz \
             shardveil-windows-x86_64.zip \
-            shardveil-windows-aarch64.zip; do
+            shardveil-windows-aarch64.zip \
+            ShardVeil-iOS-unsigned.ipa \
+            ShardVeil-macOS.zip; do
             test -f "$f"
           done
-          sha256sum shardveil-*.tar.gz shardveil-*.zip > SHA256SUMS
+          sha256sum shardveil-*.tar.gz shardveil-*.zip ShardVeil-*.ipa ShardVeil-*.zip > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

@@ -31,6 +31,12 @@ const SECTIONS = [
         title: "CLI 命令与 Shell 补全",
         description: "shardveil 与 shardveil-s3 全命令参数、配置目录与 Bash/Zsh/Fish/PowerShell 补全",
       },
+      {
+        src: "docs/APPLE_COMPANION.md",
+        slug: "apple-companion",
+        title: "iOS / macOS 原生伴侣端",
+        description: "零 FFI 纯 Swift + Apple CryptoKit 原生客户端，与 Rust CLI 字节级互通，默认多云 P2P 中继",
+      },
     ],
   },
   {
@@ -136,6 +142,7 @@ const nav = [
   { text: "首页", link: "/" },
   { text: "快速开始", link: "/guide/quickstart" },
   { text: "模式与限速", link: "/guide/modes-and-rate-control" },
+  { text: "iOS / macOS", link: "/guide/apple-companion" },
   { text: "多云与 RS", link: "/guide/reed-solomon-multibucket" },
   { text: "协议规范", link: "/guide/protocol" },
   { text: "可选自建 S3", link: "/guide/s3-server" },

@@ -8,3 +8,8 @@
 /site/node_modules
 /site/docs/.vitepress/cache
 /site/docs/.vitepress/dist
+/apple/ShardVeil.xcodeproj
+/apple/DerivedData
+/apple/LocalSigning.xcconfig
+/apple/ShardVeilKit/.build
+/apple/dist

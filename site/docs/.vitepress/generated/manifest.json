@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11T06:14:43.112Z",
+  "generatedAt": "2026-12-11T06:37:52.739Z",
   "pages": [
     {
       "group": "快速入门",
@@ -21,6 +21,13 @@
       "route": "/guide/cli-reference",
       "title": "CLI 命令与 Shell 补全",
       "source": "docs/CLI_REFERENCE.md"
+    },
+    {
+      "group": "快速入门",
+      "slug": "apple-companion",
+      "route": "/guide/apple-companion",
+      "title": "iOS / macOS 原生伴侣端",
+      "source": "docs/APPLE_COMPANION.md"
     },
     {
       "group": "核心协议与密码学",

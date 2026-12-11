@@ -10,18 +10,20 @@ ShardVeil is an end-to-end encrypted covert communication protocol and relay sta
 
 ```text
                      ┌────────────────────────────────────────────────────────┐
-                     │          Zero-Knowledge S3 Relay Layer                 │
-                     │  (Self-hosted `shardveil-s3` OR AWS S3 / R2 / MinIO)   │
+                     │        Zero-Knowledge Multi-Cloud S3 Relay Layer       │
+                     │  (DEFAULT: Cloudflare R2 / AWS S3 / OSS / COS / B2;    │
+                     │   OPTIONAL ADD-ON: Self-hosted `shardveil-s3`)         │
                      │                                                        │
                      │  • Standard AWS SigV4 (Header + Presigned Query)       │
-                     │  • Full S3 REST API (CRUD, ListV2, Multipart, Batch)   │
+                     │  • Multi-Cloud Horizontal Shard Routing (KeyedSpread)  │
                      │  • Conditional CAS (`If-Match` / `If-None-Match`)      │
-                     │  • Optional Ephemeral RAM-only mode & TTL reaper       │
+                     │  • Optional RS(K+P) Erasure Recovery & .idex Mirrors   │
                      └───────────────▲────────────────────────┬───────────────┘
                                      │ Standard HTTPS / S3    │ Standard HTTPS / S3
-                                     │ (Paced & Shuffled)     │ (Cover-Read Paced)
+                                     │ (AIMD + Paced)         │ (AIMD + Cover-Read)
                  ┌───────────────────┴──────────┐  ┌──────────┴───────────────────┐
-                 │  Peer A (`shardveil` CLI)    │  │  Peer B (`shardveil` CLI)    │
+                 │  Peer A (`shardveil` CLI or  │  │  Peer B (`shardveil` CLI or  │
+                 │   iOS / macOS Companion App) │  │   iOS / macOS Companion App) │
                  │  • Ed25519 + X25519 Identity │  │  • Ed25519 + X25519 Identity │
                  │  • U5SV1 Double-AEAD Seal    │  │  • 5-Magic .idex Reader      │
                  │  • AONT All-or-Nothing       │  │  • Anti-Rollback Chain Check │
@@ -36,8 +38,9 @@ ShardVeil is an end-to-end encrypted covert communication protocol and relay sta
 | Crate | Binary / Role | Responsibilities |
 | --- | --- | --- |
 | `crates/shardveil-core` | Library crate | Identity & `shardveil://` URIs, `U5SV1` double-layer AEAD, `AONT`, built-in & custom hybrid `Codebook`, stripe interleaving & 8-real/4-decoy `(N-1)` shard synthesis, 5-magic `.idex` atomic pointer, bounded concurrency pacing engine, AWS SigV4 signer/verifier, full `S3Client`, and high-level `ShardVeilChannel`. |
-| `crates/shardveil-s3` | `shardveil-s3` server | Zero-knowledge S3-compatible HTTP server (`axum` + `tokio`), full SigV4 authentication, path-style & virtual-host-style routing, atomic-rename `FsStore` & zero-trace `MemStore`, conditional CAS (`If-Match`/`If-None-Match`), full Multipart Upload lifecycle, byte-range `GetObject`, `CopyObject`, `ListObjectsV1/V2`, `DeleteObjects` batch XML, and TTL shard reaping. |
-| `crates/shardveil-agent` | `shardveil` CLI & daemon | Peer identity management, channel pairing (`shardveil://`), encrypted messaging & file drop, continuous `watch` daemon, `.idex` inspector, custom codebook management, live latency/throughput `bench`, full-duplex TCP-over-S3 covert tunnel (`tunnel-server` / `tunnel-client`), and macOS LaunchAgent installer. |
+| `crates/shardveil-agent` | `shardveil` CLI & daemon | Peer identity management, public-cloud provider presets (`r2`/`aws`/`oss`/`cos`/`b2`/`custom`), channel pairing (`shardveil://`), operation modes (`ghost`/`balanced`/`resilient`/`turbo`), dynamic AIMD & byte budget guard, encrypted messaging & file drop, continuous `watch` daemon, `.idex` inspector, custom codebook management, live `bench`, and full-duplex TCP-over-S3 covert tunnel. |
+| `apple/ShardVeilKit` & `apple/ShardVeilApp` | Native iOS 17+ & macOS 14+ Companion | Zero-FFI pure Swift + Apple `CryptoKit` implementation of the complete ShardVeil protocol (100% byte-for-byte parity with Rust), Keychain identity storage, multi-cloud P2P channel management, `shardveil://` deep linking, and live `.idex` inspector. |
+| `crates/shardveil-s3` *(optional add-on)* | `shardveil-s3` server | Optional self-hosted zero-knowledge S3-compatible HTTP server (`axum` + `tokio`) for offline/LAN/ephemeral zero-disk relay: full SigV4 authentication, path-style & virtual-host-style routing, atomic-rename `FsStore` & `MemStore`, conditional CAS, full Multipart Upload lifecycle, range reads, batch XML delete, and TTL shard reaping. |
 
 ## Threat Model & Security Properties
 

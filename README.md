@@ -13,15 +13,16 @@
   <a href="https://github.com/m9rco/shardveil/actions/workflows/ci.yml"><img src="https://github.com/m9rco/shardveil/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://m9rco.github.io/shardveil/"><img src="https://img.shields.io/badge/Docs-GitHub%20Pages-06b6d4?logo=vitepress" alt="Docs" /></a>
   <a href="https://github.com/m9rco/shardveil/releases"><img src="https://img.shields.io/github/v/release/m9rco/shardveil?color=10b981" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-333333" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20iOS%20%7C%20Linux%20%7C%20Windows-333333" alt="Platform" />
   <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT" />
 </p>
 
 ---
 
-**ShardVeil** 延续 [tmux-link](https://github.com/m9rco/tmux-link) 与 [Redlander](https://github.com/m9rco/redlander) 的零知识中继思路，将通信载体彻底下沉为**标准云对象存储 S3 接口**——**默认无需自建服务器**，直接复用任意公有云 S3 桶（Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2、MinIO）跨云分散存储分片；同时可选附带自建零知识 S3 服务端 `shardveil-s3` 用于离线/内网/无痕中继。
+**ShardVeil** 延续 [tmux-link](https://github.com/m9rco/tmux-link) 与 [Redlander](https://github.com/m9rco/redlander) 的零知识点对点思路，将通信载体彻底下沉为**标准云对象存储 S3 接口**——**默认免自建服务器**，绝大多数场景直接以**公有云厂商桶**（Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2）作为零知识中继进行点对点通信；自建 S3 服务端 `shardveil-s3` 仅作为可选附加功能，供离线/内网/纯内存无痕场景使用。
 
-> 📖 **完整协议规范、多云配置手册、自建服务端与安全证明请访问在线文档站**：**[https://m9rco.github.io/shardveil/](https://m9rco.github.io/shardveil/)**
+> 🐙 **品牌吉祥物（Veil-Octopus 面纱小章鱼）**：8 条触手对应 **8 个真实分片**，4 颗琥珀气泡对应 **4 个诱饵分片**，额前伪装面纱与 `.idex` 棱晶象征混合字典与原子指针。  
+> 📖 **完整协议规范、多云实战、iOS / macOS 伴侣端与可选自建指南**：**[https://m9rco.github.io/shardveil/](https://m9rco.github.io/shardveil/)**
 
 ---
 
@@ -31,7 +32,7 @@
 - **纵深隐蔽密码学栈**：`U5SV1` 双层认证加密（`AES-256-GCM` 内嵌 `ChaCha20-Poly1305` + `Ed25519` + 临时 `X25519` + 可选 `PSK`）→ `AONT` 全有或全无变换（防中间人部分截获）→ 内置/自定义混合组装字典（16 页双射 S-Box + 拟真路径/容器头）→ 条带交错 + **8 真 4 诱饵**固定 `N - 1` 分片 → **五魔术头原子指针 `.idex`**（`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C` 无锁 CAS 平滑兼容）。
 - **可选 Reed-Solomon GF(2⁸) 容灾**：`--mode resilient` 开启 `8 真 + 4 RS + 4 诱饵` 与 `.idex` 跨云镜像，**任一整家云厂商宕机也能零丢包无感自愈**。
 - **动态 AIMD 速率与云费用护栏**：每桶独立 AIMD 自适应速率控制（遇 `429`/`503` 或 RTT 飙升立即半减退避）+ 60 秒滑动字节预算上限 + `304 Not Modified` 零流量轮询，避免云限流与意外流量账单。
-- **多端开箱即用**：CI 自动构建 8 个目标平台（macOS ARM64/Intel · Linux x64/ARM64 glibc & 静态 musl · Windows x64/ARM64），一键安装并默认写入 Bash/Zsh/Fish/PowerShell 补全。
+- **多端 CLI + 原生 iOS / macOS 伴侣端**：CI 自动构建 8 个桌面/服务器目标平台（macOS / Linux glibc & musl / Windows，一键安装并默认写入 Shell 补全），并提供**零 FFI 纯 Swift + Apple `CryptoKit` 的原生 iOS 17+ / macOS 14+ 伴侣端**（`apple/`），与 Rust CLI 100% 字节级互通。
 
 ---
 
@@ -97,8 +98,8 @@ shardveil tunnel-client ops --listen 127.0.0.1:10022 --mode turbo # 本地入口
 ## 文档站与开发测试
 
 - **在线文档站**：https://m9rco.github.io/shardveil/
-  - [快速开始与一键安装](https://m9rco.github.io/shardveil/guide/quickstart) · [模式选择与动态速率/成本控制](https://m9rco.github.io/shardveil/guide/modes-and-rate-control) · [Reed-Solomon 与多云路由](https://m9rco.github.io/shardveil/guide/reed-solomon-multibucket) · [协议规范 v1](https://m9rco.github.io/shardveil/guide/protocol) · [可选自建 `shardveil-s3` 服务端](https://m9rco.github.io/shardveil/guide/s3-server) · [CLI 参考](https://m9rco.github.io/shardveil/guide/cli-reference)
-- **本地验证**：`cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && ./scripts/test-e2e.sh`
+  - [快速开始与一键安装](https://m9rco.github.io/shardveil/guide/quickstart) · [模式选择与动态速率/成本控制](https://m9rco.github.io/shardveil/guide/modes-and-rate-control) · [iOS / macOS 原生伴侣端](https://m9rco.github.io/shardveil/guide/apple-companion) · [Reed-Solomon 与多云路由](https://m9rco.github.io/shardveil/guide/reed-solomon-multibucket) · [协议规范 v1](https://m9rco.github.io/shardveil/guide/protocol) · [可选自建 `shardveil-s3` 服务端](https://m9rco.github.io/shardveil/guide/s3-server) · [CLI 参考](https://m9rco.github.io/shardveil/guide/cli-reference)
+- **本地验证**：`cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && ./scripts/test-e2e.sh && ./scripts/test-apple-parity.sh`
 
 ## License
 

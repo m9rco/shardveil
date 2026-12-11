@@ -2,9 +2,12 @@
 title: "可选自建 shardveil-s3 服务端"
 description: "完整 S3 REST API 清单、AWS SigV4、原子 CAS、Multipart、TTL 清理与私有部署"
 ---
-# `shardveil-s3` 零知识 S3 协议中继服务端
+# 可选自建 `shardveil-s3` 零知识 S3 协议中继服务端
 
-`shardveil-s3` 是一个基于 Rust（`axum` + `tokio`）实现的**完整 S3 协议兼容 HTTP 服务端**。它对外完全表现为标准对象存储（支持 `aws s3 --endpoint-url`、`rclone`、`mc` 及 `shardveil` 客户端），对内严格零知识——不持有任何通道密钥、无法解密 `.idex` 或分片内容。
+> **定位说明（可选附加功能）**：在绝大多数点对点场景下，**无需自建服务端**——直接使用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2 等公有云桶即可获得更高隐蔽性与零运维体验。  
+> 仅当你处于离线内网、需要纯内存零落盘（`--ephemeral`）临时中继、或希望完全掌控其中 1 个多云分片桶时，才需要通过 `install.sh --role both` 安装本可选服务端。
+
+`shardveil-s3` 是一个基于 Rust（`axum` + `tokio`）实现的**完整 S3 协议兼容 HTTP 服务端**。它对外完全表现为标准对象存储（支持 `aws s3 --endpoint-url`、`rclone`、`mc`、`shardveil` CLI 与 Apple 伴侣端），对内严格零知识——不持有任何通道密钥、无法解密 `.idex` 或分片内容。
 
 ---
 
