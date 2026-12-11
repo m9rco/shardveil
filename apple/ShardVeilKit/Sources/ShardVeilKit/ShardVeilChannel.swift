@@ -5,6 +5,7 @@ public struct ChannelOptions: Sendable {
     public var namespace: String
     public var psk: Data?
     public var geometry: ShardGeometry
+    public var encryption: EncryptionMode
     public var codebook: Codebook
     public var idexMagic: IdexMagic?
     public var pacing: PacingConfig
@@ -14,7 +15,8 @@ public struct ChannelOptions: Sendable {
         channelId: String,
         namespace: String = "",
         psk: Data? = nil,
-        mode: OperationMode = .balanced,
+        mode: OperationMode = .direct,
+        encryption: EncryptionMode = .u5sv1,
         codebook: Codebook = .builtin,
         idexMagic: IdexMagic? = nil,
         pruneOldEpochs: Bool = true
@@ -24,6 +26,7 @@ public struct ChannelOptions: Sendable {
         self.namespace = namespace
         self.psk = psk
         self.geometry = bundle.geometry
+        self.encryption = encryption
         self.codebook = codebook
         self.idexMagic = idexMagic
         self.pacing = bundle.pacing
@@ -37,6 +40,7 @@ public struct SendReceipt: Sendable {
     public let envelopeId: Data
     public let idexMagic: IdexMagic
     public let idexEtag: String
+    public let encryption: EncryptionMode
     public let totalShardsSent: Int
     public let realShards: UInt16
     public let rsParityShards: UInt16
@@ -60,6 +64,7 @@ public struct IdexInspection: Sendable {
 public struct ReceivedEnvelope: Sendable {
     public let epoch: UInt64
     public let magic: IdexMagic
+    public let encryption: EncryptionMode
     public let message: PlainMessage
     public let shardsFetched: Int
     public let decoysVerified: Int
@@ -108,10 +113,12 @@ public final class ShardVeilChannel: Sendable {
     public var idexKey: String { idexObjectKey(namespace: options.namespace) }
 
     public func inspectIdex() async throws -> IdexInspection? {
+        let allowPlaintext = !options.encryption.isEncrypted
         guard let fetched = try await router.fetchLatestIdex(
             idexKey: idexKey,
             channelRootKey: channelRootKey,
-            channelId: options.channelId
+            channelId: options.channelId,
+            allowPlaintext: allowPlaintext
         ) else {
             return nil
         }
@@ -132,12 +139,15 @@ public final class ShardVeilChannel: Sendable {
     ) async throws -> SendReceipt {
         let started = Date()
         let key = idexKey
+        let encryption = options.encryption
+        let allowPlaintext = !encryption.isEncrypted
 
         for casAttempt in 0..<Self.maxCasRetries {
             let prevFetched = try await router.fetchLatestIdex(
                 idexKey: key,
                 channelRootKey: channelRootKey,
-                channelId: options.channelId
+                channelId: options.channelId,
+                allowPlaintext: allowPlaintext
             )
 
             let prevDoc: IdexDocument?
@@ -160,22 +170,35 @@ public final class ShardVeilChannel: Sendable {
                 casCondition = .ifNoneMatchStar
             }
 
-            // 1. Inner U5SV1 double-layer AEAD + Ed25519 signature
-            let (u5sv1Env, envelopeId) = try U5SV1.seal(
-                sender: local,
-                recipient: peer,
-                channelId: options.channelId,
-                epoch: nextEpoch,
-                seq: nextEpoch,
-                kind: kind,
-                plaintext: plaintext,
-                psk: options.psk
-            )
+            // 1-2. Envelope + AONT (full U5SV1 double-AEAD by default, or zero-crypto plaintext frame for private buckets)
+            let packageBytes: Data
+            let envelopeId: Data
+            if encryption.isEncrypted {
+                let (u5sv1Env, envId) = try U5SV1.seal(
+                    sender: local,
+                    recipient: peer,
+                    channelId: options.channelId,
+                    epoch: nextEpoch,
+                    seq: nextEpoch,
+                    kind: kind,
+                    plaintext: plaintext,
+                    psk: options.psk
+                )
+                packageBytes = try AONT.encode(u5sv1Env)
+                envelopeId = envId
+            } else {
+                let (plainEnv, envId) = try U5SV1.sealPlaintext(
+                    sender: local,
+                    epoch: nextEpoch,
+                    seq: nextEpoch,
+                    kind: kind,
+                    plaintext: plaintext
+                )
+                packageBytes = plainEnv
+                envelopeId = envId
+            }
 
-            // 2. All-or-Nothing Transform
-            let aontPkg = try AONT.encode(u5sv1Env)
-
-            // 3. Epoch schedule key + N-1 shard synthesis
+            // 3. Epoch schedule key + shard synthesis (`1+0+0` unsharded up to `8+4+4` RS covert)
             let mixSalt = try randomBytes(16)
             let scheduleKey = deriveEpochScheduleKey(
                 channelRootKey: channelRootKey,
@@ -185,12 +208,13 @@ public final class ShardVeilChannel: Sendable {
                 mixSalt: mixSalt
             )
             let batch = try buildShardBatch(
-                aontPackage: aontPkg,
+                aontPackage: packageBytes,
                 geometry: options.geometry,
                 codebook: options.codebook,
                 scheduleKey: scheduleKey,
                 namespace: options.namespace,
-                epoch: nextEpoch
+                epoch: nextEpoch,
+                encryption: encryption
             )
             let planned = try planEpochSlots(
                 geometry: options.geometry,
@@ -230,10 +254,11 @@ public final class ShardVeilChannel: Sendable {
                 committedAtMs: nowMs,
                 envelopeId: envelopeId,
                 mixSalt: mixSalt,
-                aontLen: aontPkg.count,
+                aontLen: packageBytes.count,
                 geometry: options.geometry,
                 codebookId: options.codebook.id,
-                shardRootHash: batch.shardRootHash
+                shardRootHash: batch.shardRootHash,
+                encryption: encryption
             )
 
             let nextDoc: IdexDocument
@@ -256,7 +281,8 @@ public final class ShardVeilChannel: Sendable {
             let encodedIdex = try encodeIdex(
                 doc: nextDoc,
                 channelRootKey: channelRootKey,
-                channelId: options.channelId
+                channelId: options.channelId,
+                encryption: encryption
             )
             let (status, etag, mirrorsWritten) = try await router.commitIdexAtomic(
                 idexKey: key,
@@ -313,6 +339,7 @@ public final class ShardVeilChannel: Sendable {
                 envelopeId: envelopeId,
                 idexMagic: targetMagic,
                 idexEtag: etag,
+                encryption: encryption,
                 totalShardsSent: batch.shards.count,
                 realShards: options.geometry.real_shards,
                 rsParityShards: options.geometry.rs_parity_shards,
@@ -331,11 +358,13 @@ public final class ShardVeilChannel: Sendable {
         afterEpoch: UInt64,
         lastEtag: String? = nil
     ) async throws -> (envelopes: [ReceivedEnvelope], highestEpoch: UInt64, latestEtag: String?) {
+        let allowPlaintext = !options.encryption.isEncrypted
         guard let fetched = try await router.fetchLatestIdex(
             idexKey: idexKey,
             channelRootKey: channelRootKey,
             channelId: options.channelId,
-            ifNoneMatchPrimary: lastEtag
+            ifNoneMatchPrimary: lastEtag,
+            allowPlaintext: allowPlaintext
         ) else {
             return ([], afterEpoch, lastEtag)
         }
@@ -359,6 +388,11 @@ public final class ShardVeilChannel: Sendable {
         guard Data(commit.codebook_id) == options.codebook.id else {
             throw ShardVeilError.codebookFailure(
                 "codebook mismatch: commit=\(Data(commit.codebook_id).hexString), local=\(options.codebook.idHex)"
+            )
+        }
+        if !commit.encryption.isEncrypted && options.encryption.isEncrypted {
+            throw ShardVeilError.cryptoFailure(
+                "refusing unencrypted commit (epoch \(commit.epoch)) on an encrypted channel"
             )
         }
 
@@ -403,25 +437,36 @@ public final class ShardVeilChannel: Sendable {
             downloaded[slotIdx] = body
         }
 
-        let expectedRoot: Data? = (options.pacing.fetchDecoys && !rsEnabled) ? Data(commit.shard_root_hash) : nil
-        let (aontPkg, stats) = try recoverAontPackageWithStats(
+        let expectedRoot: Data? = ((options.pacing.fetchDecoys || commit.geometry.decoy_shards == 0) && !rsEnabled)
+            ? Data(commit.shard_root_hash)
+            : nil
+        let (packageBytes, stats) = try recoverAontPackageWithStats(
             downloaded: downloaded,
             aontLen: commit.aont_len,
             geometry: commit.geometry,
             codebook: options.codebook,
             scheduleKey: scheduleKey,
             epoch: commit.epoch,
-            expectedRootHash: expectedRoot
+            expectedRootHash: expectedRoot,
+            encryption: commit.encryption
         )
 
-        let u5sv1Env = try AONT.decode(aontPkg)
-        let msg = try U5SV1.open(
-            recipient: local,
-            expectedSender: peer,
-            channelId: options.channelId,
-            psk: options.psk,
-            envelope: u5sv1Env
-        )
+        let msg: PlainMessage
+        if commit.encryption.isEncrypted {
+            let u5sv1Env = try AONT.decode(packageBytes)
+            msg = try U5SV1.open(
+                recipient: local,
+                expectedSender: peer,
+                channelId: options.channelId,
+                psk: options.psk,
+                envelope: u5sv1Env
+            )
+        } else {
+            msg = try U5SV1.openPlaintext(
+                expectedSender: peer,
+                envelope: packageBytes
+            )
+        }
         guard msg.epoch == commit.epoch && msg.envelopeId == Data(commit.envelope_id) else {
             throw ShardVeilError.idexFailure("U5SV1 metadata mismatch with .idex commit")
         }
@@ -429,6 +474,7 @@ public final class ShardVeilChannel: Sendable {
         return ReceivedEnvelope(
             epoch: commit.epoch,
             magic: magic,
+            encryption: commit.encryption,
             message: msg,
             shardsFetched: downloaded.count,
             decoysVerified: stats.decoysVerified,

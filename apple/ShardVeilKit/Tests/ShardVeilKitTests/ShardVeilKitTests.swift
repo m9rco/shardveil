@@ -130,8 +130,56 @@ final class ShardVeilKitTests: XCTestCase {
         let aont = try AONT.encode(secret)
         XCTAssertEqual(try AONT.decode(aont), secret)
 
-        // 1. Default 8+4 stealth geometry
-        let geomDefault = ShardGeometry.default
+        // 1. Default Direct (1+0+0) + Lite (2+0+1) + Covert 8+4 stealth geometry
+        let geomDirect = ShardGeometry.default
+        XCTAssertEqual(geomDirect, ShardGeometry.direct)
+        XCTAssertEqual(geomDirect.shardCount, 1)
+        let batch1 = try buildShardBatch(
+            aontPackage: aont,
+            geometry: geomDirect,
+            codebook: cb,
+            scheduleKey: sched,
+            namespace: "p2p",
+            epoch: 6
+        )
+        XCTAssertEqual(batch1.shards.count, 1)
+        let (rec1, _) = try recoverAontPackageWithStats(
+            downloaded: [0: batch1.shards[0].bytes],
+            aontLen: aont.count,
+            geometry: geomDirect,
+            codebook: cb,
+            scheduleKey: sched,
+            epoch: 6,
+            expectedRootHash: batch1.shardRootHash
+        )
+        XCTAssertEqual(try AONT.decode(rec1), secret)
+
+        // Plaintext single-object (`1+0+0`, EncryptionMode.none) -> exact raw bytes + anti-downgrade check
+        let rawMsg = Data("private-bucket-plaintext-swift".utf8)
+        let batchRaw = try buildShardBatch(
+            aontPackage: rawMsg,
+            geometry: geomDirect,
+            codebook: cb,
+            scheduleKey: sched,
+            namespace: "p2p",
+            epoch: 6,
+            encryption: .none
+        )
+        XCTAssertEqual(batchRaw.shards[0].bytes, rawMsg)
+        let (recRaw, _) = try recoverAontPackageWithStats(
+            downloaded: [0: batchRaw.shards[0].bytes],
+            aontLen: rawMsg.count,
+            geometry: geomDirect,
+            codebook: cb,
+            scheduleKey: sched,
+            epoch: 6,
+            expectedRootHash: batchRaw.shardRootHash,
+            encryption: .none
+        )
+        XCTAssertEqual(recRaw, rawMsg)
+
+        // Classic 8+4 stealth geometry
+        let geomDefault = ShardGeometry.covert8x4
         let batch12 = try buildShardBatch(
             aontPackage: aont,
             geometry: geomDefault,
@@ -297,6 +345,15 @@ final class ShardVeilKitTests: XCTestCase {
         badDoc.extensions = [IdexExtensionTlv(tag: 0xBEEF, critical: true, value: [42])]
         let badRaw = try encodeIdex(doc: badDoc, channelRootKey: rootKey, channelId: channel)
         XCTAssertThrowsError(try decodeIdex(raw: badRaw, channelRootKey: rootKey, channelId: channel))
+
+        // Plaintext .idex roundtrip + strict downgrade rejection on encrypted reader
+        var plainCommit = sampleCommit(1)
+        plainCommit.encryption = .none
+        let plainDoc = IdexDocument.genesis(magic: .sv5mp, commit: plainCommit)
+        let plainRaw = try encodeIdex(doc: plainDoc, channelRootKey: rootKey, channelId: channel, encryption: .none)
+        XCTAssertThrowsError(try decodeIdex(raw: plainRaw, channelRootKey: rootKey, channelId: channel, allowPlaintext: false))
+        let plainDec = try decodeIdex(raw: plainRaw, channelRootKey: rootKey, channelId: channel, allowPlaintext: true)
+        XCTAssertEqual(plainDec.current.encryption, .none)
     }
 
     // MARK: - Dynamic AIMD Rate Controller
@@ -391,5 +448,33 @@ final class ShardVeilKitTests: XCTestCase {
         XCTAssertEqual(receipt.epoch, 3)
         XCTAssertEqual(receipt.totalShardsSent, 16)
         XCTAssertEqual(receipt.idexMagic, .u5s2c)
+
+        // 3. Also test Rust <-> Swift interop on private-bucket plaintext zero-sharding (`direct 1+0+0`, `--no-encrypt`)!
+        if let plainNs = env["SHARDVEIL_INTEROP_PLAIN_NS"] {
+            var plainOpts = ChannelOptions(
+                channelId: "\(channelId)-plain",
+                namespace: plainNs,
+                psk: nil,
+                mode: .direct,
+                encryption: .none,
+                codebook: .builtin,
+                idexMagic: .sv5mp
+            )
+            plainOpts.pacing = .instant
+            let plainCh = try ShardVeilChannel(s3: s3, local: local, peer: rustPeer, options: plainOpts)
+            let (plainRx, _, _) = try await plainCh.receiveSince(afterEpoch: 0)
+            XCTAssertEqual(plainRx.count, 1)
+            XCTAssertEqual(plainRx[0].encryption, .none)
+            XCTAssertEqual(plainRx[0].shardsFetched, 1)
+            XCTAssertEqual(String(data: plainRx[0].message.body, encoding: .utf8), "Hello from Rust CLI direct(1+0+0) plaintext!")
+
+            let swiftPlainRec = try await plainCh.send(
+                kind: .text,
+                plaintext: Data("Hello from Swift direct(1+0+0) plaintext!".utf8)
+            )
+            XCTAssertEqual(swiftPlainRec.epoch, 2)
+            XCTAssertEqual(swiftPlainRec.totalShardsSent, 1)
+            XCTAssertEqual(swiftPlainRec.encryption, .none)
+        }
     }
 }

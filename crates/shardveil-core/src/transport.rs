@@ -15,16 +15,21 @@ use crate::aont::{aont_decode, aont_encode};
 use crate::codebook::Codebook;
 use crate::identity::{IdentityKeyPair, PublicIdentity, derive_channel_root_key};
 use crate::idex::{
-    EpochCommit, IdexDocument, IdexExtensionTlv, IdexMagic, encode_idex, idex_object_key,
+    EpochCommit, IdexDocument, IdexExtensionTlv, IdexMagic, encode_idex_with_encryption,
+    idex_object_key,
 };
-use crate::pacing::{PacingConfig, run_paced_batch};
+use crate::mode::EncryptionMode;
+use crate::pacing::{PacingConfig, PacingProfile, run_paced_batch};
 use crate::routing::BucketRouter;
 use crate::s3_client::{PutCondition, PutOutcomeStatus, S3Client};
 use crate::shard::{
-    ShardGeometry, build_shard_batch, derive_epoch_schedule_key, plan_epoch_slots,
-    recover_aont_package_with_stats,
+    ShardGeometry, build_shard_batch_with_encryption, derive_epoch_schedule_key, plan_epoch_slots,
+    recover_aont_package_with_encryption,
 };
-use crate::u5sv1::{MessageKind, PlainMessage, SealOptions, open_u5sv1, seal_u5sv1};
+use crate::u5sv1::{
+    MessageKind, PlainMessage, SealOptions, open_plaintext_u5sv1, open_u5sv1, seal_plaintext_u5sv1,
+    seal_u5sv1,
+};
 use anyhow::{Result, bail, ensure};
 use rand_core::{OsRng, RngCore};
 use std::collections::{BTreeMap, HashMap};
@@ -42,8 +47,10 @@ pub struct ChannelOptions {
     pub namespace: String,
     /// Optional Pre-Shared Key for hybrid post-quantum hardening.
     pub psk: Option<Vec<u8>>,
-    /// Shard geometry (default: 8 real + 0 RS parity + 4 decoy = 12 = `N - 1` shards).
+    /// Shard geometry (default: `1+0+0` direct single-object; customizable up to `8+4+4` RS covert sharding).
     pub geometry: ShardGeometry,
+    /// Payload & `.idex` encryption mode (`U5sv1` E2E encrypted by default; `None` opt-in for private-ACL buckets).
+    pub encryption: EncryptionMode,
     /// Hybrid assembly codebook (default: built-in dictionary).
     pub codebook: Arc<Codebook>,
     /// Target `.idex` magic header (`None` = preserve existing bucket magic or default `SV5MP`).
@@ -61,9 +68,10 @@ impl ChannelOptions {
             namespace: namespace.into(),
             psk: None,
             geometry: ShardGeometry::default(),
+            encryption: EncryptionMode::default(),
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
-            pacing: PacingConfig::default(),
+            pacing: PacingProfile::Performance.into_config(),
             prune_old_epochs: true,
         }
     }
@@ -77,6 +85,7 @@ pub struct SendReceipt {
     pub envelope_id: [u8; 16],
     pub idex_magic: IdexMagic,
     pub idex_etag: String,
+    pub encryption: EncryptionMode,
     pub total_shards_sent: usize,
     pub real_shards: u16,
     pub rs_parity_shards: u16,
@@ -99,11 +108,12 @@ pub struct IdexInspection {
     pub document: IdexDocument,
 }
 
-/// A received, verified, decrypted message plus its `.idex` commit & RS recovery context.
+/// A received, verified message plus its `.idex` commit & RS recovery context.
 #[derive(Debug, Clone)]
 pub struct ReceivedEnvelope {
     pub epoch: u64,
     pub magic: IdexMagic,
+    pub encryption: EncryptionMode,
     pub message: PlainMessage,
     pub shards_fetched: usize,
     pub decoys_verified: usize,
@@ -168,9 +178,16 @@ impl ShardVeilChannel {
     /// Inspect and authenticate the latest `.idex` pointer across primary & mirror buckets.
     pub async fn inspect_idex(&self) -> Result<Option<IdexInspection>> {
         let key = self.idex_key();
+        let allow_plaintext = !self.opts.encryption.is_encrypted();
         let Some(fetched) = self
             .router
-            .fetch_latest_idex(&key, &self.channel_root_key, &self.opts.channel_id, None)
+            .fetch_latest_idex_with_policy(
+                &key,
+                &self.channel_root_key,
+                &self.opts.channel_id,
+                None,
+                allow_plaintext,
+            )
             .await?
         else {
             return Ok(None);
@@ -185,7 +202,7 @@ impl ShardVeilChannel {
         }))
     }
 
-    /// Send an end-to-end encrypted payload over single or multi-bucket S3 storage.
+    /// Send a payload over single or multi-bucket S3 storage using the configured sharding and encryption mode.
     pub async fn send(
         &self,
         kind: MessageKind,
@@ -194,16 +211,19 @@ impl ShardVeilChannel {
     ) -> Result<SendReceipt> {
         let started = Instant::now();
         let idex_key = self.idex_key();
+        let encryption = self.opts.encryption;
+        let allow_plaintext = !encryption.is_encrypted();
 
         for cas_attempt in 0..MAX_CAS_RETRIES {
             // 1. Read existing `.idex` snapshot from primary (or mirrors) for epoch, CAS ETag, and magic compatibility.
             let prev_fetched = self
                 .router
-                .fetch_latest_idex(
+                .fetch_latest_idex_with_policy(
                     &idex_key,
                     &self.channel_root_key,
                     &self.opts.channel_id,
                     None,
+                    allow_plaintext,
                 )
                 .await?;
             let (prev_doc, prev_raw, cas_condition, next_epoch, target_magic) =
@@ -221,17 +241,20 @@ impl ShardVeilChannel {
                     (None, None, PutCondition::IfNoneMatchStar, 1, magic)
                 };
 
-            // 2. Inner Double-Layer AEAD (U5SV1: AES-256-GCM inside ChaCha20-Poly1305 + Ed25519 sig).
+            // 2-3. Envelope + AONT (encrypted U5SV1 by default, or zero-crypto plaintext frame for private buckets).
             let mut seal_opts =
                 SealOptions::new(&self.opts.channel_id, next_epoch, next_epoch, kind);
             seal_opts.psk = self.opts.psk.as_deref();
-            let (u5sv1_envelope, envelope_id) =
-                seal_u5sv1(&self.local, &self.peer, plaintext, &seal_opts)?;
+            let (package_bytes, envelope_id) = if encryption.is_encrypted() {
+                let (u5sv1_envelope, env_id) =
+                    seal_u5sv1(&self.local, &self.peer, plaintext, &seal_opts)?;
+                let aont_pkg = aont_encode(&u5sv1_envelope)?;
+                (aont_pkg, env_id)
+            } else {
+                seal_plaintext_u5sv1(&self.local, plaintext, &seal_opts)?
+            };
 
-            // 3. All-or-Nothing Transform (AONT): prevents MITM partial-capture recovery.
-            let aont_pkg = aont_encode(&u5sv1_envelope)?;
-
-            // 4. Derive epoch schedule key & build fixed N-1 shards (real + optional RS parity + decoy).
+            // 4. Derive epoch schedule key & build shards (`1+0+0` unsharded up to `8+4+4` RS covert).
             let mut mix_salt = [0u8; 16];
             OsRng.fill_bytes(&mut mix_salt);
             let schedule_key = derive_epoch_schedule_key(
@@ -242,13 +265,14 @@ impl ShardVeilChannel {
                 &mix_salt,
             );
 
-            let batch = build_shard_batch(
-                &aont_pkg,
+            let batch = build_shard_batch_with_encryption(
+                &package_bytes,
                 self.opts.geometry,
                 &self.opts.codebook,
                 &schedule_key,
                 &self.opts.namespace,
                 next_epoch,
+                encryption,
             )?;
             let planned_slots = plan_epoch_slots(
                 self.opts.geometry,
@@ -315,10 +339,11 @@ impl ShardVeilChannel {
                 committed_at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
                 envelope_id,
                 mix_salt,
-                aont_len: aont_pkg.len(),
+                aont_len: package_bytes.len(),
                 geometry: self.opts.geometry,
                 codebook_id: self.opts.codebook.id(),
                 shard_root_hash,
+                encryption,
             };
 
             let next_doc = match (&prev_doc, &prev_raw) {
@@ -334,8 +359,12 @@ impl ShardVeilChannel {
                 }
             };
 
-            let encoded_idex =
-                encode_idex(&next_doc, &self.channel_root_key, &self.opts.channel_id)?;
+            let encoded_idex = encode_idex_with_encryption(
+                &next_doc,
+                &self.channel_root_key,
+                &self.opts.channel_id,
+                encryption,
+            )?;
             let (status, etag, idex_mirrors_written) = self
                 .router
                 .commit_idex_atomic(&idex_key, encoded_idex, cas_condition)
@@ -417,6 +446,7 @@ impl ShardVeilChannel {
                 envelope_id,
                 idex_magic: target_magic,
                 idex_etag: etag,
+                encryption,
                 total_shards_sent,
                 real_shards: self.opts.geometry.real_shards,
                 rs_parity_shards: self.opts.geometry.rs_parity_shards,
@@ -439,13 +469,15 @@ impl ShardVeilChannel {
         last_etag: Option<&str>,
     ) -> Result<(Vec<ReceivedEnvelope>, u64, Option<String>, Option<Vec<u8>>)> {
         let idex_key = self.idex_key();
+        let allow_plaintext = !self.opts.encryption.is_encrypted();
         let Some(fetched) = self
             .router
-            .fetch_latest_idex(
+            .fetch_latest_idex_with_policy(
                 &idex_key,
                 &self.channel_root_key,
                 &self.opts.channel_id,
                 last_etag,
+                allow_plaintext,
             )
             .await?
         else {
@@ -492,6 +524,12 @@ impl ShardVeilChannel {
             hex::encode(commit.codebook_id),
             self.opts.codebook.id_hex()
         );
+        if !commit.encryption.is_encrypted() && self.opts.encryption.is_encrypted() {
+            bail!(
+                "refusing unencrypted commit (epoch {}) on an encrypted channel; opt in with --encryption none / --no-encrypt only on private buckets",
+                commit.epoch
+            );
+        }
 
         let schedule_key = derive_epoch_schedule_key(
             &self.channel_root_key,
@@ -570,13 +608,15 @@ impl ShardVeilChannel {
         }
         let shards_fetched = downloaded.len();
 
-        let expected_root = if self.opts.pacing.fetch_decoys && !rs_enabled {
+        let expected_root = if (self.opts.pacing.fetch_decoys || commit.geometry.decoy_shards == 0)
+            && !rs_enabled
+        {
             Some(commit.shard_root_hash)
         } else {
             None
         };
 
-        let (aont_pkg, stats) = recover_aont_package_with_stats(
+        let (package_bytes, stats) = recover_aont_package_with_encryption(
             &downloaded,
             commit.aont_len,
             commit.geometry,
@@ -584,16 +624,21 @@ impl ShardVeilChannel {
             &schedule_key,
             commit.epoch,
             expected_root,
+            commit.encryption,
         )?;
 
-        let u5sv1_envelope = aont_decode(&aont_pkg)?;
-        let message = open_u5sv1(
-            &self.local,
-            &self.peer,
-            &self.opts.channel_id,
-            self.opts.psk.as_deref(),
-            &u5sv1_envelope,
-        )?;
+        let message = if commit.encryption.is_encrypted() {
+            let u5sv1_envelope = aont_decode(&package_bytes)?;
+            open_u5sv1(
+                &self.local,
+                &self.peer,
+                &self.opts.channel_id,
+                self.opts.psk.as_deref(),
+                &u5sv1_envelope,
+            )?
+        } else {
+            open_plaintext_u5sv1(&self.peer, &package_bytes)?
+        };
 
         ensure!(
             message.epoch == commit.epoch && message.envelope_id == commit.envelope_id,
@@ -603,6 +648,7 @@ impl ShardVeilChannel {
         Ok(ReceivedEnvelope {
             epoch: commit.epoch,
             magic,
+            encryption: commit.encryption,
             message,
             shards_fetched,
             decoys_verified: stats.decoys_verified,

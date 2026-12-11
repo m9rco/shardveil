@@ -5,8 +5,9 @@ mod proxy;
 mod tunnel;
 
 use crate::config::{
-    ChannelProfile, ExtraBucketProfile, list_channels, load_channel, load_cursor, load_identity,
-    load_or_create_identity, open_channel_from_profile, save_channel, save_cursor,
+    ChannelOpenOverrides, ChannelProfile, ExtraBucketProfile, list_channels, load_channel,
+    load_cursor, load_identity, load_or_create_identity, open_channel_from_profile, save_channel,
+    save_cursor,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose};
@@ -15,7 +16,7 @@ use clap_complete::{Shell, generate};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{ChannelPairingUri, PublicIdentity};
 use shardveil_core::idex::{EXT_TAG_MIGRATION_NOTE, IdexExtensionTlv, IdexMagic};
-use shardveil_core::mode::{CloudProvider, OperationMode};
+use shardveil_core::mode::{CloudProvider, EncryptionMode, OperationMode};
 use shardveil_core::pacing::{PacingConfig, PacingProfile};
 use shardveil_core::routing::RoutingPolicy;
 use shardveil_core::u5sv1::MessageKind;
@@ -58,7 +59,7 @@ enum Commands {
         action: ChannelAction,
     },
 
-    /// Send an E2E encrypted text message or file over a configured S3 channel.
+    /// Send a text message or file over a configured S3 channel.
     Send {
         /// Configured channel name.
         channel: String,
@@ -70,9 +71,24 @@ enum Commands {
         /// Override .idex 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
         #[arg(long)]
         magic: Option<String>,
-        /// Override operation mode (ghost, balanced, resilient, turbo).
+        /// Override operation mode (direct, lite, turbo, balanced, resilient, ghost).
         #[arg(long)]
         mode: Option<String>,
+        /// Override real shard count (>= 1; 1 = no sharding).
+        #[arg(long)]
+        real_shards: Option<u16>,
+        /// Override Reed-Solomon parity shard count (>= 0).
+        #[arg(long)]
+        rs_parity: Option<u16>,
+        /// Override decoy shard count (>= 0).
+        #[arg(long)]
+        decoy_shards: Option<u16>,
+        /// Override encryption mode (u5sv1, none — use `none` only on private-ACL buckets).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Override concurrency pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -84,7 +100,7 @@ enum Commands {
         json: bool,
     },
 
-    /// Fetch and decrypt all unread commits from a channel's `.idex` pointer.
+    /// Fetch and decode all unread commits from a channel's `.idex` pointer.
     Recv {
         /// Configured channel name.
         channel: String,
@@ -94,9 +110,15 @@ enum Commands {
         /// Directory where received files (`MessageKind::File`) are saved.
         #[arg(long)]
         out_dir: Option<PathBuf>,
-        /// Override operation mode (ghost, balanced, resilient, turbo).
+        /// Override operation mode (direct, lite, turbo, balanced, resilient, ghost).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption policy (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Override pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -112,9 +134,15 @@ enum Commands {
         /// Directory where received files are saved.
         #[arg(long)]
         out_dir: Option<PathBuf>,
-        /// Override operation mode (ghost, balanced, resilient, turbo).
+        /// Override operation mode (direct, lite, turbo, balanced, resilient, ghost).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption policy (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Override pacing profile (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -135,43 +163,61 @@ enum Commands {
         action: CodebookAction,
     },
 
-    /// Run a covert E2E TCP-over-S3 tunnel exit server (polls `<ns>/c2s`, replies on `<ns>/s2c`).
+    /// Run a TCP-over-S3 tunnel exit server (polls `<ns>/c2s`, replies on `<ns>/s2c`).
     TunnelServer {
         /// Configured channel name.
         channel: String,
         /// Local TCP target to forward to (e.g. `127.0.0.1:22`).
         #[arg(long)]
         target: String,
-        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        /// Operation mode override (direct, lite, turbo, balanced, resilient, ghost; defaults to channel profile).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption mode (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
     },
 
-    /// Run a covert E2E TCP-over-S3 tunnel entry listener (sends on `<ns>/c2s`, polls `<ns>/s2c`).
+    /// Run a TCP-over-S3 tunnel entry listener (sends on `<ns>/c2s`, polls `<ns>/s2c`).
     TunnelClient {
         /// Configured channel name.
         channel: String,
         /// Local listen address (e.g. `127.0.0.1:10022`).
         #[arg(long, default_value = "127.0.0.1:10022")]
         listen: SocketAddr,
-        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        /// Operation mode override (direct, lite, turbo, balanced, resilient, ghost; defaults to channel profile).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption mode (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
     },
 
-    /// Run a covert E2E traffic proxy exit server (SOCKS5 + HTTP/HTTPS exit over `<ns>/proxy-c2s` & `proxy-s2c`).
+    /// Run a traffic proxy exit server (SOCKS5 + HTTP/HTTPS exit over `<ns>/proxy-c2s` & `proxy-s2c`).
     ProxyServer {
         /// Configured channel name.
         channel: String,
-        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        /// Operation mode override (direct, lite, turbo, balanced, resilient, ghost; defaults to channel profile).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption mode (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -189,7 +235,7 @@ enum Commands {
         connect_timeout_secs: u64,
     },
 
-    /// Run a local mixed SOCKS5 + HTTP/HTTPS covert traffic proxy listener (`127.0.0.1:10808`).
+    /// Run a local mixed SOCKS5 + HTTP/HTTPS traffic proxy listener (`127.0.0.1:10808`).
     ProxyClient {
         /// Configured channel name.
         channel: String,
@@ -199,15 +245,21 @@ enum Commands {
         /// Optional local proxy authentication (`<username>:<password>` for SOCKS5 & HTTP Basic).
         #[arg(long)]
         auth: Option<String>,
-        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        /// Operation mode override (direct, lite, turbo, balanced, resilient, ghost; defaults to channel profile).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption mode (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
     },
 
-    /// Benchmark full U5SV1 + AONT + Codebook + Shards + S3 round-trip latency and dynamic rate telemetry.
+    /// Benchmark round-trip latency and dynamic rate telemetry for a configured channel.
     Bench {
         /// Configured channel name.
         channel: String,
@@ -217,9 +269,15 @@ enum Commands {
         /// Number of round-trips to measure.
         #[arg(long, default_value_t = 5)]
         rounds: usize,
-        /// Operation mode override (ghost, balanced, resilient, turbo).
+        /// Operation mode override (direct, lite, turbo, balanced, resilient, ghost).
         #[arg(long)]
         mode: Option<String>,
+        /// Override encryption mode (u5sv1, none).
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Shorthand for `--encryption none` (private-ACL buckets only).
+        #[arg(long, default_value_t = false)]
+        no_encrypt: bool,
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
@@ -293,22 +351,28 @@ struct ChannelAddArgs {
     /// Optional path to a custom JSON codebook (uses built-in default dictionary if omitted).
     #[arg(long)]
     codebook: Option<String>,
-    /// Security vs performance operation mode (ghost, balanced, resilient, turbo).
-    #[arg(long, default_value = "balanced")]
+    /// Security vs performance operation mode (direct [default, 1+0+0], lite [2+0+1], turbo, balanced, resilient, ghost).
+    #[arg(long, default_value = "direct")]
     mode: String,
-    /// Number of real shards (defaults from --mode, typically 8).
+    /// Payload & `.idex` encryption mode (u5sv1 [default], none — use `none` only on private-ACL buckets).
+    #[arg(long, default_value = "u5sv1")]
+    encryption: String,
+    /// Shorthand for `--encryption none` (disable application-layer encryption on private-ACL buckets).
+    #[arg(long, default_value_t = false)]
+    no_encrypt: bool,
+    /// Number of real shards (>= 1; defaults from --mode: direct=1, lite=2, balanced/turbo/resilient/ghost=8).
     #[arg(long)]
     real_shards: Option<u16>,
     /// Optional Reed-Solomon GF(2^8) parity shards (defaults from --mode; resilient = 4, others = 0).
     #[arg(long)]
     rs_parity: Option<u16>,
-    /// Number of decoy shards (defaults from --mode, typically 4).
+    /// Number of decoy shards (>= 0; defaults from --mode: direct=0, lite=1, balanced/turbo/resilient/ghost=4).
     #[arg(long)]
     decoy_shards: Option<u16>,
-    /// Stripe width in bytes for stripe interleaving (default: 64).
-    #[arg(long, default_value_t = 64)]
-    stripe_size: usize,
-    /// Minimum uniform shard quantum in bytes (defaults from --mode: ghost=16384, balanced=4096, turbo=256).
+    /// Stripe width in bytes (multiple of 16; defaults from --mode: direct=16, sharded modes=64).
+    #[arg(long)]
+    stripe_size: Option<usize>,
+    /// Minimum uniform shard quantum in bytes (defaults from --mode: direct=0, lite/turbo=256, balanced=4096, ghost=16384).
     #[arg(long)]
     min_shard_quantum: Option<usize>,
     /// Preferred `.idex` 5-byte magic header (U5SV1, IDEX1, IDX5A, SV5MP, U5S2C).
@@ -460,6 +524,11 @@ async fn main() -> Result<()> {
             file,
             magic,
             mode,
+            real_shards,
+            rs_parity,
+            decoy_shards,
+            encryption,
+            no_encrypt,
             pacing,
             note,
             json,
@@ -468,11 +537,25 @@ async fn main() -> Result<()> {
             let profile = load_channel(&channel)?;
             let magic_ov = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
             let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, magic_ov, pacing_ov, mode_ov)?;
+            let ch = open_channel_from_profile(
+                &profile,
+                kp,
+                ChannelOpenOverrides {
+                    namespace: None,
+                    magic: magic_ov,
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    real_shards,
+                    rs_parity_shards: rs_parity,
+                    decoy_shards,
+                },
+            )?;
 
             let (kind, body) = if let Some(path) = file {
                 let raw = std::fs::read(&path)
@@ -513,6 +596,7 @@ async fn main() -> Result<()> {
                         "envelope_id": hex::encode(receipt.envelope_id),
                         "idex_magic": receipt.idex_magic.as_str(),
                         "idex_etag": receipt.idex_etag,
+                        "encryption": receipt.encryption.as_str(),
                         "total_shards_sent": receipt.total_shards_sent,
                         "real_shards": receipt.real_shards,
                         "rs_parity_shards": receipt.rs_parity_shards,
@@ -526,9 +610,10 @@ async fn main() -> Result<()> {
                 );
             } else {
                 println!(
-                    "Sent epoch={} magic={} shards={} ({} real + {} rs + {} decoy, {} B/shard) buckets={} idex_mirrors={} etag={} in {} ms",
+                    "Sent epoch={} magic={} enc={} shards={} ({} real + {} rs + {} decoy, {} B/shard) buckets={} idex_mirrors={} etag={} in {} ms",
                     receipt.epoch,
                     receipt.idex_magic.as_str(),
+                    receipt.encryption.as_str(),
                     receipt.total_shards_sent,
                     receipt.real_shards,
                     receipt.rs_parity_shards,
@@ -547,17 +632,29 @@ async fn main() -> Result<()> {
             from_epoch,
             out_dir,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
             json,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
             let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov, mode_ov)?;
+            let ch = open_channel_from_profile(
+                &profile,
+                kp,
+                ChannelOpenOverrides {
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
+            )?;
             let mut cursor = load_cursor(&channel)?;
             let start_epoch = from_epoch.unwrap_or(cursor.last_epoch);
             let etag_hint = if from_epoch.is_some() {
@@ -585,17 +682,29 @@ async fn main() -> Result<()> {
             channel,
             out_dir,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
             json,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
             let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, pacing_ov, mode_ov)?;
+            let ch = open_channel_from_profile(
+                &profile,
+                kp,
+                ChannelOpenOverrides {
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
+            )?;
             let mut cursor = load_cursor(&channel)?;
             let mut idle = 0u32;
 
@@ -633,10 +742,11 @@ async fn main() -> Result<()> {
         Commands::Inspect { channel } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, ChannelOpenOverrides::default())?;
             println!(
-                "Mode / Rate     : {} (AIMD max_rps={:.1}, budget={})",
+                "Mode / Rate     : {} | enc={} (AIMD max_rps={:.1}, budget={})",
                 profile.mode.as_str(),
+                profile.encryption.as_str(),
                 ch.s3().rate_controller().config().max_rps,
                 ch.s3()
                     .rate_controller()
@@ -659,6 +769,7 @@ async fn main() -> Result<()> {
                     println!("ETag            : {}", insp.etag);
                     println!("Raw .idex Size  : {} bytes", insp.raw_bytes_len);
                     println!("5-Byte Magic    : {}", insp.magic.as_str());
+                    println!("Encryption      : {}", c.encryption.as_str());
                     println!(
                         "Epoch / Gen     : {} / {}",
                         c.epoch, insp.document.generation
@@ -677,7 +788,7 @@ async fn main() -> Result<()> {
                         ch.router().bucket_count(),
                         ch.router().policy()
                     );
-                    println!("AONT Length     : {} bytes", c.aont_len);
+                    println!("Payload Length  : {} bytes", c.aont_len);
                     println!("Codebook ID     : {}", hex::encode(c.codebook_id));
                     println!(
                         "Prev .idex Hash : {}",
@@ -738,14 +849,14 @@ async fn main() -> Result<()> {
             channel,
             target,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let mode_ov = Some(match mode.as_deref() {
-                Some(m) => OperationMode::parse(m)?,
-                None => OperationMode::Turbo,
-            });
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
@@ -757,18 +868,26 @@ async fn main() -> Result<()> {
             let rx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp.clone(),
-                Some(c2s_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov.clone(),
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(c2s_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov.clone(),
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             let tx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
-                Some(s2c_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov,
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(s2c_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             tunnel::run_tunnel_server(rx_ch, tx_ch, target).await?;
         }
@@ -777,14 +896,14 @@ async fn main() -> Result<()> {
             channel,
             listen,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let mode_ov = Some(match mode.as_deref() {
-                Some(m) => OperationMode::parse(m)?,
-                None => OperationMode::Turbo,
-            });
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
@@ -796,18 +915,26 @@ async fn main() -> Result<()> {
             let tx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp.clone(),
-                Some(c2s_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov.clone(),
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(c2s_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov.clone(),
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             let rx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
-                Some(s2c_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov,
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(s2c_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             tunnel::run_tunnel_client(tx_ch, rx_ch, listen).await?;
         }
@@ -815,6 +942,8 @@ async fn main() -> Result<()> {
         Commands::ProxyServer {
             channel,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
             block_private,
             allow_hosts,
@@ -823,10 +952,8 @@ async fn main() -> Result<()> {
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let mode_ov = Some(match mode.as_deref() {
-                Some(m) => OperationMode::parse(m)?,
-                None => OperationMode::Turbo,
-            });
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
@@ -838,18 +965,26 @@ async fn main() -> Result<()> {
             let rx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp.clone(),
-                Some(c2s_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov.clone(),
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(c2s_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov.clone(),
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             let tx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
-                Some(s2c_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov,
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(s2c_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             let policy = proxy::ProxyServerPolicy {
                 block_private,
@@ -865,14 +1000,14 @@ async fn main() -> Result<()> {
             listen,
             auth,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
-            let mode_ov = Some(match mode.as_deref() {
-                Some(m) => OperationMode::parse(m)?,
-                None => OperationMode::Turbo,
-            });
+            let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
@@ -885,18 +1020,26 @@ async fn main() -> Result<()> {
             let tx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp.clone(),
-                Some(c2s_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov.clone(),
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(c2s_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov.clone(),
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             let rx_ch = Arc::new(open_channel_from_profile(
                 &profile,
                 kp,
-                Some(s2c_ns),
-                Some(IdexMagic::Sv5mp),
-                pacing_ov,
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(s2c_ns),
+                    magic: Some(IdexMagic::Sv5mp),
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?);
             proxy::run_proxy_client(tx_ch, rx_ch, listen, parsed_auth).await?;
         }
@@ -906,11 +1049,14 @@ async fn main() -> Result<()> {
             size,
             rounds,
             mode,
+            encryption,
+            no_encrypt,
             pacing,
         } => {
             let kp = load_identity()?;
             let profile = load_channel(&channel)?;
             let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
+            let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov: Option<PacingConfig> = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
@@ -922,10 +1068,13 @@ async fn main() -> Result<()> {
             let ch = open_channel_from_profile(
                 &profile,
                 kp,
-                Some(join_ns(profile.namespace.trim_matches('/'), "bench")),
-                None,
-                pacing_ov,
-                mode_ov,
+                ChannelOpenOverrides {
+                    namespace: Some(join_ns(profile.namespace.trim_matches('/'), "bench")),
+                    pacing: pacing_ov,
+                    mode: mode_ov,
+                    encryption: enc_ov,
+                    ..ChannelOpenOverrides::default()
+                },
             )?;
 
             let payload = vec![0x5Au8; size];
@@ -936,10 +1085,11 @@ async fn main() -> Result<()> {
                 let ms = t0.elapsed().as_millis();
                 latencies.push(ms);
                 println!(
-                    "round {:>2}/{}: epoch={} shards={} ({} B/shard) latency={} ms",
+                    "round {:>2}/{}: epoch={} enc={} shards={} ({} B/shard) latency={} ms",
                     r + 1,
                     rounds,
                     rec.epoch,
+                    rec.encryption.as_str(),
                     rec.total_shards_sent,
                     rec.per_shard_bytes,
                     ms
@@ -952,15 +1102,24 @@ async fn main() -> Result<()> {
                 latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)];
             let tele = ch.s3().rate_controller().telemetry().await;
             println!(
-                "Summary (mode={effective_label}, payload={size} B): avg={avg:.1} ms, p50={p50} ms, p95={p95} ms | AIMD rps={:.1}, bytes={} B, throttles={}",
-                tele.current_rps, tele.total_bytes, tele.throttle_events
+                "Summary (mode={effective_label}, enc={}, payload={size} B): avg={avg:.1} ms, p50={p50} ms, p95={p95} ms | AIMD rps={:.1}, bytes={} B, throttles={}",
+                ch.options().encryption.as_str(),
+                tele.current_rps,
+                tele.total_bytes,
+                tele.throttle_events
             );
         }
 
         Commands::Modes => {
             println!(
-                "{:<11} {:<13} {:<9} {:<7} {:<11} {:<14} {:<12}",
-                "MODE", "SHARDS(K+P+D)", "QUANTUM", "CONC", "DECOY-READ", "AIMD RPS", "BUDGET/MIN"
+                "{:<16} {:<13} {:<9} {:<7} {:<12} {:<13} {:<12}",
+                "MODE",
+                "SHARDS(K+P+D)",
+                "QUANTUM",
+                "CONC",
+                "MAX-OBJ(1/9)",
+                "AIMD RPS",
+                "BUDGET/MIN"
             );
             for m in OperationMode::ALL {
                 let b = m.resolve();
@@ -969,9 +1128,15 @@ async fn main() -> Result<()> {
                     .max_bytes_per_minute
                     .map(|v| format!("{} MiB", v / (1024 * 1024)))
                     .unwrap_or_else(|| "unlimited".into());
+                let n_shards = b.geometry.shard_count();
+                let label = if m == OperationMode::Direct {
+                    "direct (default)"
+                } else {
+                    m.as_str()
+                };
                 println!(
-                    "{:<11} {:<13} {:<9} {:<7} {:<11} {:<14} {:<12}",
-                    m.as_str(),
+                    "{:<16} {:<13} {:<9} {:<7} {:<12} {:<13} {:<12}",
+                    label,
                     format!(
                         "{}+{}+{}",
                         b.geometry.real_shards,
@@ -980,15 +1145,17 @@ async fn main() -> Result<()> {
                     ),
                     format!("{} B", b.geometry.min_shard_quantum),
                     b.pacing.max_concurrency,
-                    if b.pacing.fetch_decoys {
-                        "full(all)"
-                    } else {
-                        "skip(-33%)"
-                    },
+                    format!("{}/{}", n_shards + 1, 9 * n_shards + 1),
                     format!("{:.0}..{:.0}", b.rate.min_rps, b.rate.max_rps),
                     budget
                 );
             }
+            println!(
+                "\nTip: Override shards anytime with `--real-shards K --rs-parity P --decoy-shards D`."
+            );
+            println!(
+                "     For private-ACL buckets, add `--no-encrypt` (`--encryption none`) to skip application-layer encryption."
+            );
         }
 
         Commands::InstallService {
@@ -1041,6 +1208,8 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 psk,
                 codebook,
                 mode,
+                encryption,
+                no_encrypt,
                 real_shards,
                 rs_parity,
                 decoy_shards,
@@ -1100,10 +1269,16 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             };
 
             let op_mode = OperationMode::parse(&mode)?;
+            let enc_mode = if no_encrypt {
+                EncryptionMode::None
+            } else {
+                EncryptionMode::parse(&encryption)?
+            };
             let bundle = op_mode.resolve();
             let real_shards = real_shards.unwrap_or(bundle.geometry.real_shards);
             let rs_parity = rs_parity.unwrap_or(bundle.geometry.rs_parity_shards);
             let decoy_shards = decoy_shards.unwrap_or(bundle.geometry.decoy_shards);
+            let stripe_size = stripe_size.unwrap_or(bundle.geometry.stripe_size);
             let min_shard_quantum = min_shard_quantum.unwrap_or(bundle.geometry.min_shard_quantum);
             let idex_magic = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
             let pacing_profile = match pacing {
@@ -1128,6 +1303,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 psk_b64,
                 codebook_path: codebook,
                 mode: op_mode,
+                encryption: enc_mode,
                 real_shards,
                 rs_parity_shards: rs_parity,
                 decoy_shards,
@@ -1144,14 +1320,15 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
 
             // Validate full channel initialization before persisting
             let kp = load_identity()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, ChannelOpenOverrides::default())?;
             if create_bucket {
                 ch.router().ensure_all_buckets().await?;
             }
             save_channel(profile)?;
             println!(
-                "Saved channel '{name}' (mode={}, provider={:?}, peer pin={peer_pin}, shards={} real + {} rs + {} decoy = N-1={})",
+                "Saved channel '{name}' (mode={}, enc={}, provider={:?}, peer pin={peer_pin}, shards={} real + {} rs + {} decoy = N-1={})",
                 op_mode.as_str(),
+                enc_mode.as_str(),
                 cloud_provider,
                 real_shards,
                 rs_parity,
@@ -1199,7 +1376,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 mirror_idex: !no_mirror_idex,
             });
             let kp = load_identity()?;
-            let ch = open_channel_from_profile(&profile, kp, None, None, None, None)?;
+            let ch = open_channel_from_profile(&profile, kp, ChannelOpenOverrides::default())?;
             if create_bucket {
                 ch.router().ensure_all_buckets().await?;
             }
@@ -1245,10 +1422,12 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             } else {
                 for ch in channels {
                     println!(
-                        "{:<14} bucket={:<16} buckets={} shards={}+{}+{} pacing={:?} routing={:?} pin={}",
+                        "{:<14} bucket={:<16} buckets={} mode={:<9} enc={:<5} shards={}+{}+{} pacing={:?} routing={:?} pin={}",
                         ch.name,
                         ch.bucket,
                         1 + ch.extra_buckets.len(),
+                        ch.mode.as_str(),
+                        ch.encryption.as_str(),
                         ch.real_shards,
                         ch.rs_parity_shards,
                         ch.decoy_shards,
@@ -1296,6 +1475,7 @@ fn emit_received_envelope(
                     serde_json::json!({
                         "epoch": env.epoch,
                         "magic": env.magic.as_str(),
+                        "encryption": env.encryption.as_str(),
                         "kind": "file",
                         "filename": safe_name,
                         "size": raw.len(),
@@ -1332,6 +1512,7 @@ fn emit_received_envelope(
                     serde_json::json!({
                         "epoch": env.epoch,
                         "magic": env.magic.as_str(),
+                        "encryption": env.encryption.as_str(),
                         "kind": format!("{:?}", env.message.kind),
                         "timestamp_ms": env.message.timestamp_ms,
                         "shards_fetched": env.shards_fetched,
@@ -1355,6 +1536,16 @@ fn emit_received_envelope(
         }
     }
     Ok(())
+}
+
+fn resolve_encryption_override(
+    encryption: Option<&str>,
+    no_encrypt: bool,
+) -> Result<Option<EncryptionMode>> {
+    if no_encrypt {
+        return Ok(Some(EncryptionMode::None));
+    }
+    encryption.map(EncryptionMode::parse).transpose()
 }
 
 fn join_ns(base: &str, suffix: &str) -> String {

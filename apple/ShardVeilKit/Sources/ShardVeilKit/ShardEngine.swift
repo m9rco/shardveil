@@ -2,6 +2,21 @@ import Foundation
 
 // MARK: - Shard Geometry & Roles
 
+public enum EncryptionMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case u5sv1
+    case none
+
+    public var id: String { rawValue }
+    public var isEncrypted: Bool { self == .u5sv1 }
+
+    public var title: String {
+        switch self {
+        case .u5sv1: return "U5SV1 端到端加密（默认安全）"
+        case .none: return "不加密 / 明文（仅私有桶）"
+        }
+    }
+}
+
 public struct ShardGeometry: Codable, Equatable, Sendable {
     public var real_shards: UInt16
     public var rs_parity_shards: UInt16
@@ -9,7 +24,23 @@ public struct ShardGeometry: Codable, Equatable, Sendable {
     public var stripe_size: Int
     public var min_shard_quantum: Int
 
-    public static let `default` = ShardGeometry(
+    public static let direct = ShardGeometry(
+        realShards: 1,
+        rsParityShards: 0,
+        decoyShards: 0,
+        stripeSize: 16,
+        minShardQuantum: 0
+    )
+
+    public static let lite = ShardGeometry(
+        realShards: 2,
+        rsParityShards: 0,
+        decoyShards: 1,
+        stripeSize: 64,
+        minShardQuantum: 256
+    )
+
+    public static let covert8x4 = ShardGeometry(
         realShards: 8,
         rsParityShards: 0,
         decoyShards: 4,
@@ -17,12 +48,22 @@ public struct ShardGeometry: Codable, Equatable, Sendable {
         minShardQuantum: 4096
     )
 
+    public static let resilient8x4x4 = ShardGeometry(
+        realShards: 8,
+        rsParityShards: 4,
+        decoyShards: 4,
+        stripeSize: 64,
+        minShardQuantum: 4096
+    )
+
+    public static let `default` = ShardGeometry.direct
+
     public init(
-        realShards: UInt16 = 8,
+        realShards: UInt16 = 1,
         rsParityShards: UInt16 = 0,
-        decoyShards: UInt16 = 4,
-        stripeSize: Int = 64,
-        minShardQuantum: Int = 4096
+        decoyShards: UInt16 = 0,
+        stripeSize: Int = 16,
+        minShardQuantum: Int = 0
     ) {
         self.real_shards = realShards
         self.rs_parity_shards = rsParityShards
@@ -40,16 +81,14 @@ public struct ShardGeometry: Codable, Equatable, Sendable {
         self.min_shard_quantum = try c.decode(Int.self, forKey: .min_shard_quantum)
     }
 
+    public var isSingleObject: Bool { real_shards == 1 && rs_parity_shards == 0 && decoy_shards == 0 }
     public var codedShards: UInt16 { real_shards + rs_parity_shards }
     public var shardCount: UInt16 { real_shards + rs_parity_shards + decoy_shards }
     public var totalObjectsN: UInt16 { shardCount + 1 }
 
     public func validate() throws {
-        guard real_shards >= 2 else {
-            throw ShardVeilError.shardFailure("real_shards must be >= 2")
-        }
-        guard decoy_shards >= 1 else {
-            throw ShardVeilError.shardFailure("decoy_shards must be >= 1")
+        guard real_shards >= 1 else {
+            throw ShardVeilError.shardFailure("real_shards must be >= 1")
         }
         guard codedShards <= 255 else {
             throw ShardVeilError.shardFailure("coded_shards must be <= 255")
@@ -247,33 +286,61 @@ public struct DynamicRateConfig: Codable, Equatable, Sendable {
 }
 
 public enum OperationMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case ghost
+    case direct
+    case lite
+    case turbo
     case balanced
     case resilient
-    case turbo
+    case ghost
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .ghost: return "Ghost (极隐蔽)"
-        case .balanced: return "Balanced (均衡推荐)"
-        case .resilient: return "Resilient (多云容灾)"
-        case .turbo: return "Turbo (高速省流)"
+        case .direct: return "Direct (默认 · 无分片)"
+        case .lite: return "Lite (少量分片 2+1)"
+        case .turbo: return "Turbo (高速 8+4)"
+        case .balanced: return "Balanced (经典隐蔽 8+4)"
+        case .resilient: return "Resilient (多云容灾 8+4+4)"
+        case .ghost: return "Ghost (极隐蔽 8+4)"
         }
     }
 
     public var summary: String {
         switch self {
-        case .ghost: return "8真4诱饵 · 16 KiB 填充 · 极低并发 + 高抖动 · 8 MiB/min 上限"
+        case .direct: return "1 对象无分片 · 最低延迟与请求费 · 桶内 <=2/10 对象 · 私有桶可选不加密"
+        case .lite: return "2真1诱饵少量分片 · 轻量 AONT 防半截获 · 请求数仅为 8+4 的 1/4"
+        case .turbo: return "8真4诱饵 · 256 B 最小填充 · 跳过诱饵读省 33% 流量 · 128 MiB/min"
         case .balanced: return "8真4诱饵 · 4 KiB 填充 · 全诱饵掩护读 · 32 MiB/min 上限"
         case .resilient: return "8真+4 RS冗余+4诱饵 · 跨多云容忍单云完全宕机 · 64 MiB/min"
-        case .turbo: return "8真4诱饵 · 256 B 最小填充 · 跳过诱饵读省 33% 流量 · 128 MiB/min"
+        case .ghost: return "8真4诱饵 · 16 KiB 填充 · 极低并发 + 高抖动 · 8 MiB/min 上限"
         }
     }
 
     public var bundle: ModeBundle {
         switch self {
+        case .direct:
+            return ModeBundle(
+                mode: .direct,
+                geometry: .direct,
+                pacing: PacingProfile.performance.config,
+                rate: DynamicRateConfig(
+                    enabled: true, initialRps: 48.0, minRps: 4.0, maxRps: 96.0,
+                    aimdAddRps: 2.0, aimdDecreaseFactor: 0.5, rttHighWatermarkMs: 600,
+                    maxBytesPerMinute: 128 * 1024 * 1024
+                )
+            )
+        case .lite:
+            return ModeBundle(
+                mode: .lite,
+                geometry: .lite,
+                pacing: PacingProfile.performance.config,
+                rate: DynamicRateConfig(
+                    enabled: true, initialRps: 48.0, minRps: 4.0, maxRps: 96.0,
+                    aimdAddRps: 2.0, aimdDecreaseFactor: 0.5, rttHighWatermarkMs: 600,
+                    maxBytesPerMinute: 128 * 1024 * 1024
+                )
+            )
         case .ghost:
             return ModeBundle(
                 mode: .ghost,
@@ -487,9 +554,31 @@ public func buildShardBatch(
     codebook: Codebook,
     scheduleKey: Data,
     namespace: String,
-    epoch: UInt64
+    epoch: UInt64,
+    encryption: EncryptionMode = .u5sv1
 ) throws -> ShardBatch {
     try geometry.validate()
+
+    // Fast path: unencrypted single-object (`1+0+0`) -> exact bytes, zero padding, zero S-box wrap
+    if !encryption.isEncrypted && geometry.isSingleObject {
+        let (s3Key, contentType) = codebook.deriveObjectKey(
+            scheduleKey: scheduleKey,
+            namespace: namespace,
+            epoch: epoch,
+            slotIndex: 0
+        )
+        let hash = BLAKE3.hash(aontPackage)
+        let shard = PreparedShard(
+            slotIndex: 0,
+            s3Key: s3Key,
+            contentType: contentType,
+            bytes: aontPackage,
+            blake3Hash: hash,
+            role: .data(0)
+        )
+        let rootHash = computeShardRootHash([shard])
+        return ShardBatch(shards: [shard], shardRootHash: rootHash, perShardWrappedLen: aontPackage.count)
+    }
 
     let realN = Int(geometry.real_shards)
     let parityN = Int(geometry.rs_parity_shards)
@@ -506,7 +595,11 @@ public func buildShardBatch(
     var padded = Data(capacity: totalRealBytes)
     padded.append(aontPackage)
     if padded.count < totalRealBytes {
-        padded.append(try randomBytes(totalRealBytes - padded.count))
+        if encryption.isEncrypted {
+            padded.append(try randomBytes(totalRealBytes - padded.count))
+        } else {
+            padded.append(Data(count: totalRealBytes - padded.count))
+        }
     }
     let paddedBytes = Array(padded)
 
@@ -547,7 +640,7 @@ public func buildShardBatch(
         decoyData.append(generateDecoyBody(scheduleKey: scheduleKey, epoch: epoch, decoyIdx: UInt16(d), length: perShardLen))
     }
 
-    // 4. Keyed physical slot permutation + hybrid codebook wrapping
+    // 4. Keyed physical slot permutation + optional hybrid codebook wrapping
     let slotMap = keyedPermutation(
         domain: slotPermDomain,
         scheduleKey: scheduleKey,
@@ -566,13 +659,15 @@ public func buildShardBatch(
         case .parity(let p): rawBody = parityData[p]
         case .decoy(let d): rawBody = decoyData[d]
         }
-        let wrapped = codebook.wrapShard(
-            scheduleKey: scheduleKey,
-            epoch: epoch,
-            slotIndex: UInt16(slotIdx),
-            stripeSize: stripeSize,
-            raw: rawBody
-        )
+        let wrapped: Data = encryption.isEncrypted
+            ? codebook.wrapShard(
+                scheduleKey: scheduleKey,
+                epoch: epoch,
+                slotIndex: UInt16(slotIdx),
+                stripeSize: stripeSize,
+                raw: rawBody
+            )
+            : rawBody
         let (s3Key, contentType) = codebook.deriveObjectKey(
             scheduleKey: scheduleKey,
             namespace: namespace,
@@ -639,7 +734,8 @@ public func recoverAontPackageWithStats(
     codebook: Codebook,
     scheduleKey: Data,
     epoch: UInt64,
-    expectedRootHash: Data? = nil
+    expectedRootHash: Data? = nil,
+    encryption: EncryptionMode = .u5sv1
 ) throws -> (Data, RecoveryStats) {
     try geometry.validate()
     let realN = Int(geometry.real_shards)
@@ -647,13 +743,6 @@ public func recoverAontPackageWithStats(
     let codedN = realN + parityN
     let totalN = Int(geometry.shardCount)
     let stripeSize = geometry.stripe_size
-    let slotMap = keyedPermutation(
-        domain: slotPermDomain,
-        scheduleKey: scheduleKey,
-        epoch: epoch,
-        round: 0,
-        count: totalN
-    )
 
     if parityN == 0, let expectedRoot = expectedRootHash, downloaded.count == totalN {
         var h = BLAKE3(deriveKeyContext: shardRootDomain)
@@ -669,6 +758,26 @@ public func recoverAontPackageWithStats(
             throw ShardVeilError.shardFailure("shard root hash commitment mismatch")
         }
     }
+
+    if !encryption.isEncrypted && geometry.isSingleObject {
+        guard let raw = downloaded[0] else {
+            throw ShardVeilError.shardFailure("missing required single payload object (slot 0)")
+        }
+        guard raw.count == aontLen else {
+            throw ShardVeilError.shardFailure("single plaintext object length mismatch (\(raw.count) != \(aontLen))")
+        }
+        var stats = RecoveryStats()
+        stats.validCodedShards = 1
+        return (raw, stats)
+    }
+
+    let slotMap = keyedPermutation(
+        domain: slotPermDomain,
+        scheduleKey: scheduleKey,
+        epoch: epoch,
+        round: 0,
+        count: totalN
+    )
 
     var codedOpt = [Data?](repeating: nil, count: codedN)
     var expectedBodyLen: Int?
@@ -690,13 +799,15 @@ public func recoverAontPackageWithStats(
                 continue
             }
             do {
-                let raw = try codebook.unwrapShard(
-                    scheduleKey: scheduleKey,
-                    epoch: epoch,
-                    slotIndex: slotU16,
-                    stripeSize: stripeSize,
-                    wrapped: wrapped
-                )
+                let raw: Data = encryption.isEncrypted
+                    ? try codebook.unwrapShard(
+                        scheduleKey: scheduleKey,
+                        epoch: epoch,
+                        slotIndex: slotU16,
+                        stripeSize: stripeSize,
+                        wrapped: wrapped
+                    )
+                    : wrapped
                 guard !raw.isEmpty && raw.count % stripeSize == 0 else {
                     if parityN > 0 {
                         stats.missingOrCorruptCoded += 1
@@ -728,13 +839,15 @@ public func recoverAontPackageWithStats(
         case .decoy(let decoyIdx):
             if let decoyWrapped = downloaded[slotU16] {
                 do {
-                    let decoyRaw = try codebook.unwrapShard(
-                        scheduleKey: scheduleKey,
-                        epoch: epoch,
-                        slotIndex: slotU16,
-                        stripeSize: stripeSize,
-                        wrapped: decoyWrapped
-                    )
+                    let decoyRaw: Data = encryption.isEncrypted
+                        ? try codebook.unwrapShard(
+                            scheduleKey: scheduleKey,
+                            epoch: epoch,
+                            slotIndex: slotU16,
+                            stripeSize: stripeSize,
+                            wrapped: decoyWrapped
+                        )
+                        : decoyWrapped
                     let expectedDecoy = generateDecoyBody(
                         scheduleKey: scheduleKey,
                         epoch: epoch,

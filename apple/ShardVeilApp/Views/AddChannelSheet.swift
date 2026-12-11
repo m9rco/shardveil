@@ -11,9 +11,14 @@ struct AddChannelSheet: View {
     @State private var displayName = "ops-p2p"
     @State private var channelId = "ops-p2p"
     @State private var namespace = "edge/v2"
-    @State private var mode: OperationMode = .balanced
+    @State private var mode: OperationMode = .direct
+    @State private var encryption: EncryptionMode = .u5sv1
+    @State private var customShardsEnabled = false
+    @State private var realShards: Int = 1
+    @State private var rsParityShards: Int = 0
+    @State private var decoyShards: Int = 0
     @State private var routingPolicy: RoutingPolicy = .keyedSpread
-    @State private var maxBytesPerMinMB = 32
+    @State private var maxBytesPerMinMB = 128
 
     // Default to Cloudflare R2 (public cloud, zero egress) — self-hosted is strictly optional!
     @State private var provider: CloudProvider = .r2
@@ -61,7 +66,7 @@ struct AddChannelSheet: View {
                     TextField("Channel ID（两端须一致）", text: $channelId)
                     TextField("S3 命名空间前缀（如 edge/v2）", text: $namespace)
 
-                    Picker("运行模式（安全 ↔ 性能/成本）", selection: $mode) {
+                    Picker("运行模式（分片与安全 ↔ 性能/成本）", selection: $mode) {
                         ForEach(OperationMode.allCases) { m in
                             Text(m.title).tag(m)
                         }
@@ -70,11 +75,34 @@ struct AddChannelSheet: View {
                         if let bytes = newMode.bundle.rate.maxBytesPerMinute {
                             maxBytesPerMinMB = Int(bytes / (1024 * 1024))
                         }
+                        if !customShardsEnabled {
+                            realShards = Int(newMode.bundle.geometry.real_shards)
+                            rsParityShards = Int(newMode.bundle.geometry.rs_parity_shards)
+                            decoyShards = Int(newMode.bundle.geometry.decoy_shards)
+                        }
                     }
 
                     Text(mode.summary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Toggle("自定义分片数量（覆盖模式默认）", isOn: $customShardsEnabled)
+                    if customShardsEnabled {
+                        Stepper("真实数据分片: \(realShards)（1 = 无分片）", value: $realShards, in: 1...32)
+                        Stepper("RS 冗余分片: \(rsParityShards)", value: $rsParityShards, in: 0...16)
+                        Stepper("诱饵分片: \(decoyShards)", value: $decoyShards, in: 0...16)
+                    }
+
+                    Picker("应用层加密", selection: $encryption) {
+                        ForEach(EncryptionMode.allCases) { e in
+                            Text(e.title).tag(e)
+                        }
+                    }
+                    if encryption == .none {
+                        Text("仅建议在云端已开启「私有读写 (HTTP 403)」ACL 的私有桶中关闭应用层加密，可消除加解密开销并直接检视对象。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
 
                     Stepper("60s 流量防超支上限: \(maxBytesPerMinMB) MiB/min", value: $maxBytesPerMinMB, in: 2...512, step: 4)
                 } header: {
@@ -290,6 +318,10 @@ struct AddChannelSheet: View {
                 channelId: cid,
                 namespace: namespace.trimmingCharacters(in: .whitespacesAndNewlines),
                 mode: mode,
+                encryption: encryption,
+                customRealShards: customShardsEnabled ? UInt16(realShards) : nil,
+                customRsParityShards: customShardsEnabled ? UInt16(rsParityShards) : nil,
+                customDecoyShards: customShardsEnabled ? UInt16(decoyShards) : nil,
                 routingPolicy: routingPolicy,
                 preferredMagic: nil,
                 maxBytesPerMinuteMB: maxBytesPerMinMB,

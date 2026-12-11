@@ -594,11 +594,31 @@ mod tests {
         let alice = IdentityKeyPair::generate();
         let bob = IdentityKeyPair::generate();
 
-        // 1. SV5MP (8-epoch sliding window + 1 current = 9 epochs): sending 13 epochs MUST stay <= 9*12 + 1 = 109 objects!
+        // 1. Default Direct (1+0+0) SV5MP (8-epoch history + 1 current = 9 epochs): 13 commits -> exact 9*1 + 1 = 10 objects!
+        let mut opts_direct = ChannelOptions::new("direct-ring", "direct-ring");
+        opts_direct.pacing = PacingConfig::instant();
+        opts_direct.idex_magic = Some(IdexMagic::Sv5mp);
+        assert!(opts_direct.prune_old_epochs);
+        assert_eq!(opts_direct.geometry, ShardGeometry::direct());
+        let ch_direct =
+            ShardVeilChannel::new(s3.clone(), alice.clone(), bob.public(), opts_direct).unwrap();
+        for i in 1..=13u64 {
+            ch_direct
+                .send(MessageKind::Text, format!("direct-{i}").as_bytes(), vec![])
+                .await
+                .unwrap();
+        }
+        let direct_list = s3
+            .list_objects_v2(Some("direct-ring/"), None, Some(1000), None)
+            .await
+            .unwrap();
+        assert_eq!(direct_list.objects.len(), 9 + 1); // Exact 10 objects!
+
+        // 2. Classic 8+4 SV5MP: sending 13 epochs MUST stay <= 9*12 + 1 = 109 objects!
         let mut opts_ring = ChannelOptions::new("ring-ch", "ring");
+        opts_ring.geometry = ShardGeometry::covert_8_4();
         opts_ring.pacing = PacingConfig::instant();
         opts_ring.idex_magic = Some(IdexMagic::Sv5mp);
-        assert!(opts_ring.prune_old_epochs);
         let ch_ring =
             ShardVeilChannel::new(s3.clone(), alice.clone(), bob.public(), opts_ring).unwrap();
         for i in 1..=13u64 {
@@ -613,8 +633,9 @@ mod tests {
             .unwrap();
         assert_eq!(ring_list.objects.len(), 9 * 12 + 1); // Exact 109 objects, NEVER 13*12+1 = 157!
 
-        // 2. Single-pointer U5SV1: sending 5 epochs MUST stay strictly constant at 1*12 + 1 = 13 objects!
+        // 3. Single-pointer U5SV1 (8+4): sending 5 epochs MUST stay strictly constant at 1*12 + 1 = 13 objects!
         let mut opts_single = ChannelOptions::new("single-ch", "single");
+        opts_single.geometry = ShardGeometry::covert_8_4();
         opts_single.pacing = PacingConfig::instant();
         opts_single.idex_magic = Some(IdexMagic::U5sv1);
         let ch_single =
@@ -630,5 +651,119 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(single_list.objects.len(), 12 + 1); // Exact 13 objects!
+    }
+
+    #[tokio::test]
+    async fn flexible_sharding_and_private_bucket_plaintext_with_downgrade_guard() {
+        use shardveil_core::mode::EncryptionMode;
+
+        let (addr, _) = spawn_test_s3().await;
+        let s3 = make_client(addr, "flex-bucket");
+        s3.ensure_bucket().await.unwrap();
+
+        let alice = IdentityKeyPair::generate();
+        let bob = IdentityKeyPair::generate();
+
+        // A. Dynamic sharding on an encrypted channel (1+0+0 -> 2+0+1 -> 4+0+0): receiver adapts automatically!
+        let mut rx_enc_opts = ChannelOptions::new("flex-enc", "flex-enc");
+        rx_enc_opts.pacing = PacingConfig::instant();
+        let bob_enc =
+            ShardVeilChannel::new(s3.clone(), bob.clone(), alice.public(), rx_enc_opts).unwrap();
+
+        let geometries = [
+            ("direct-1+0+0", ShardGeometry::direct(), 1usize),
+            ("lite-2+0+1", ShardGeometry::lite(), 3usize),
+            (
+                "custom-4+0+0",
+                ShardGeometry {
+                    real_shards: 4,
+                    rs_parity_shards: 0,
+                    decoy_shards: 0,
+                    stripe_size: 32,
+                    min_shard_quantum: 0,
+                },
+                4usize,
+            ),
+        ];
+        let mut cursor = 0u64;
+        for (label, geom, expected_shards) in geometries {
+            let mut tx_opts = ChannelOptions::new("flex-enc", "flex-enc");
+            tx_opts.geometry = geom;
+            tx_opts.pacing = PacingConfig::instant();
+            let alice_tx =
+                ShardVeilChannel::new(s3.clone(), alice.clone(), bob.public(), tx_opts).unwrap();
+            let rec = alice_tx
+                .send(MessageKind::Text, label.as_bytes(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(rec.total_shards_sent, expected_shards);
+            assert_eq!(rec.encryption, EncryptionMode::U5sv1);
+
+            let (envs, next_cur, _, _) = bob_enc.receive_since(cursor, None).await.unwrap();
+            assert_eq!(envs.len(), 1);
+            assert_eq!(envs[0].message.body, label.as_bytes());
+            cursor = next_cur;
+        }
+
+        // B. Private-bucket plaintext mode (`EncryptionMode::None` + 1+0+0 unsharded):
+        let mut plain_opts = ChannelOptions::new("priv-plain", "priv-plain");
+        plain_opts.encryption = EncryptionMode::None;
+        plain_opts.geometry = ShardGeometry::direct();
+        plain_opts.pacing = PacingConfig::instant();
+
+        let alice_plain =
+            ShardVeilChannel::new(s3.clone(), alice.clone(), bob.public(), plain_opts.clone())
+                .unwrap();
+        let bob_plain =
+            ShardVeilChannel::new(s3.clone(), bob.clone(), alice.public(), plain_opts).unwrap();
+
+        let rec_p = alice_plain
+            .send(
+                MessageKind::Text,
+                b"private-bucket-raw-plaintext-ok",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_p.total_shards_sent, 1);
+        assert_eq!(rec_p.encryption, EncryptionMode::None);
+
+        // Verify stored objects in S3 are genuinely unencrypted & human-inspectable
+        let idex_obj = s3.get_object("priv-plain/.idex").await.unwrap().unwrap();
+        let idex_json = std::str::from_utf8(&idex_obj.body[24..]).unwrap();
+        assert!(idex_json.contains("\"encryption\":\"none\""));
+        let list_p = s3
+            .list_objects_v2(Some("priv-plain/"), None, Some(100), None)
+            .await
+            .unwrap();
+        assert_eq!(list_p.objects.len(), 2); // 1 data object + 1 .idex!
+        let data_key = list_p
+            .objects
+            .iter()
+            .find(|o| !o.key.ends_with(".idex"))
+            .unwrap()
+            .key
+            .clone();
+        let data_obj = s3.get_object(&data_key).await.unwrap().unwrap();
+        assert!(
+            data_obj
+                .body
+                .windows(b"private-bucket-raw-plaintext-ok".len())
+                .any(|w| w == b"private-bucket-raw-plaintext-ok")
+        );
+
+        // Explicit plaintext reader decodes cleanly
+        let (p_envs, _, _, _) = bob_plain.receive_since(0, None).await.unwrap();
+        assert_eq!(p_envs.len(), 1);
+        assert_eq!(p_envs[0].encryption, EncryptionMode::None);
+        assert_eq!(p_envs[0].message.body, b"private-bucket-raw-plaintext-ok");
+
+        // CRITICAL anti-downgrade test: an ENCRYPTED reader MUST refuse plaintext `.idex`!
+        let mut strict_opts = ChannelOptions::new("priv-plain", "priv-plain");
+        strict_opts.encryption = EncryptionMode::U5sv1;
+        strict_opts.pacing = PacingConfig::instant();
+        let bob_strict =
+            ShardVeilChannel::new(s3.clone(), bob, alice.public(), strict_opts).unwrap();
+        assert!(bob_strict.receive_since(0, None).await.is_err());
     }
 }

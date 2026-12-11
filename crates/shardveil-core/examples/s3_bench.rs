@@ -15,16 +15,19 @@ use rand_core::{OsRng, RngCore};
 use shardveil_core::aont::{aont_decode, aont_encode};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{IdentityKeyPair, derive_channel_root_key};
-use shardveil_core::mode::{CloudProvider, OperationMode};
+use shardveil_core::mode::{CloudProvider, EncryptionMode, OperationMode};
 use shardveil_core::pacing::DynamicRateConfig;
 use shardveil_core::s3_client::{
     DEFAULT_MULTIPART_PART_SIZE, DEFAULT_MULTIPART_THRESHOLD, S3Client, S3Config,
 };
 use shardveil_core::shard::{
-    ShardGeometry, build_shard_batch, derive_epoch_schedule_key, recover_aont_package_with_stats,
+    ShardGeometry, build_shard_batch_with_encryption, derive_epoch_schedule_key,
+    recover_aont_package_with_encryption,
 };
 use shardveil_core::transport::{ChannelOptions, ShardVeilChannel};
-use shardveil_core::u5sv1::{MessageKind, SealOptions, open_u5sv1, seal_u5sv1};
+use shardveil_core::u5sv1::{
+    MessageKind, SealOptions, open_plaintext_u5sv1, open_u5sv1, seal_plaintext_u5sv1, seal_u5sv1,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -58,17 +61,23 @@ fn run_local_crypto_bench() -> Result<()> {
         "Profile", "Payload", "Seal+Shard ms", "Open+Rec ms", "Seal MB/s", "Open MB/s"
     );
 
-    for (label, geom) in [
-        ("8+4 Default", ShardGeometry::default()),
+    for (label, geom, enc) in [
+        ("1+0+0 Plain", ShardGeometry::direct(), EncryptionMode::None),
+        (
+            "1+0+0 Direct",
+            ShardGeometry::direct(),
+            EncryptionMode::U5sv1,
+        ),
+        ("2+0+1 Lite", ShardGeometry::lite(), EncryptionMode::U5sv1),
+        (
+            "8+0+4 Covert",
+            ShardGeometry::covert_8_4(),
+            EncryptionMode::U5sv1,
+        ),
         (
             "8+4+4 RS",
-            ShardGeometry {
-                real_shards: 8,
-                rs_parity_shards: 4,
-                decoy_shards: 4,
-                stripe_size: 64,
-                min_shard_quantum: 4096,
-            },
+            ShardGeometry::resilient_8_4_4(),
+            EncryptionMode::U5sv1,
         ),
     ] {
         for &(size_label, size_bytes, iters) in &[
@@ -88,10 +97,15 @@ fn run_local_crypto_bench() -> Result<()> {
 
                 let t0 = Instant::now();
                 let opts = SealOptions::new("cpu-bench", i, i, MessageKind::Binary);
-                let (env, env_id) = seal_u5sv1(&alice, &bob.public(), &payload, &opts)?;
-                let aont = aont_encode(&env)?;
+                let (pkg, env_id) = if enc.is_encrypted() {
+                    let (env, id) = seal_u5sv1(&alice, &bob.public(), &payload, &opts)?;
+                    (aont_encode(&env)?, id)
+                } else {
+                    seal_plaintext_u5sv1(&alice, &payload, &opts)?
+                };
                 let sched = derive_epoch_schedule_key(&root, "cpu-bench", i, &env_id, &mix_salt);
-                let batch = build_shard_batch(&aont, geom, &cb, &sched, "bench", i)?;
+                let batch =
+                    build_shard_batch_with_encryption(&pkg, geom, &cb, &sched, "bench", i, enc)?;
                 seal_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
 
                 let dl: HashMap<u16, Vec<u8>> = batch
@@ -101,9 +115,9 @@ fn run_local_crypto_bench() -> Result<()> {
                     .collect();
 
                 let t1 = Instant::now();
-                let (rec_aont, _) = recover_aont_package_with_stats(
+                let (rec_pkg, _) = recover_aont_package_with_encryption(
                     &dl,
-                    aont.len(),
+                    pkg.len(),
                     geom,
                     &cb,
                     &sched,
@@ -113,9 +127,14 @@ fn run_local_crypto_bench() -> Result<()> {
                     } else {
                         None
                     },
+                    enc,
                 )?;
-                let rec_env = aont_decode(&rec_aont)?;
-                let msg = open_u5sv1(&bob, &alice.public(), "cpu-bench", None, &rec_env)?;
+                let msg = if enc.is_encrypted() {
+                    let rec_env = aont_decode(&rec_pkg)?;
+                    open_u5sv1(&bob, &alice.public(), "cpu-bench", None, &rec_env)?
+                } else {
+                    open_plaintext_u5sv1(&alice.public(), &rec_pkg)?
+                };
                 assert_eq!(msg.body.len(), size_bytes);
                 open_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
             }
@@ -231,34 +250,81 @@ async fn main() -> Result<()> {
     let alice = IdentityKeyPair::generate();
     let bob = IdentityKeyPair::generate();
 
-    // Benchmark A: All 4 Modes on 1 KiB payload (warm TLS connection, 6 rounds each after 1 warmup)
+    // Benchmark A: All Modes (including zero-sharding direct + plaintext & lite) on 1 KiB payload
     println!(
-        "\n--- 2A. Operation Mode Comparison (1 KiB incompressible payload, single-cloud) ---"
+        "\n--- 2A. Operation Mode & Encryption Comparison (1 KiB incompressible payload, single-cloud) ---"
     );
     println!(
-        "{:<11} {:<10} {:<10} {:<11} {:<11} {:<11} {:<11} {:<12}",
-        "Mode", "Shards", "PerShard", "Send P50", "Send Avg", "Recv P50", "Recv Avg", "Wire Total"
+        "{:<16} {:<8} {:<10} {:<10} {:<10} {:<10} {:<10} {:<10} {:<11}",
+        "Profile",
+        "Enc",
+        "Shards",
+        "PerShard",
+        "Send P50",
+        "Send Avg",
+        "Recv P50",
+        "Recv Avg",
+        "Wire Total"
     );
 
     let mut payload_1k = vec![0u8; 1024];
     OsRng.fill_bytes(&mut payload_1k);
 
-    for mode in [
-        OperationMode::Turbo,
-        OperationMode::Balanced,
-        OperationMode::Resilient,
-        OperationMode::Ghost,
+    for (label, slug, mode, enc) in [
+        (
+            "direct (plain)",
+            "mode-direct-plain",
+            OperationMode::Direct,
+            EncryptionMode::None,
+        ),
+        (
+            "direct (default)",
+            "mode-direct",
+            OperationMode::Direct,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "lite",
+            "mode-lite",
+            OperationMode::Lite,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "turbo",
+            "mode-turbo",
+            OperationMode::Turbo,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "balanced",
+            "mode-balanced",
+            OperationMode::Balanced,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "resilient",
+            "mode-resilient",
+            OperationMode::Resilient,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "ghost",
+            "mode-ghost",
+            OperationMode::Ghost,
+            EncryptionMode::U5sv1,
+        ),
     ] {
         let bundle = mode.resolve();
-        let ns = format!("{run_prefix}/mode-{}", mode.as_str());
+        let ns = format!("{run_prefix}/{slug}");
         let s3_tx = S3Client::with_rate_config(s3_cfg.clone(), bundle.rate.clone())?;
         let s3_rx = S3Client::with_rate_config(s3_cfg.clone(), bundle.rate.clone())?;
 
         let opts = ChannelOptions {
-            channel_id: format!("bench-{}", mode.as_str()),
+            channel_id: format!("bench-{slug}"),
             namespace: ns,
             psk: None,
             geometry: bundle.geometry,
+            encryption: enc,
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
             pacing: bundle.pacing,
@@ -299,8 +365,9 @@ async fn main() -> Result<()> {
         recv_ms.sort_by(|a, b| a.total_cmp(b));
         let wire_kib = (per_shard * total_shards) as f64 / 1024.0;
         println!(
-            "{:<11} {:<10} {:<10} {:<11} {:<11} {:<11} {:<11} {:<12}",
-            mode.as_str(),
+            "{:<16} {:<8} {:<10} {:<10} {:<10} {:<10} {:<10} {:<10} {:<11}",
+            label,
+            enc.as_str(),
             format!(
                 "{}+{}+{}",
                 bundle.geometry.real_shards,
@@ -316,25 +383,57 @@ async fn main() -> Result<()> {
         );
     }
 
-    // Benchmark B: Payload Scaling (turbo & balanced across 1 KiB, 32 KiB, 256 KiB, 1 MiB)
+    // Benchmark B: Payload Scaling across 1 KiB, 32 KiB, 256 KiB, 1 MiB
     println!(
         "\n--- 2B. Payload Scaling & Throughput (Incompressible Random Bytes, Single-Cloud) ---"
     );
     println!(
-        "{:<10} {:<10} {:<10} {:<10} {:<11} {:<11} {:<10}",
-        "Mode", "Payload", "Send Avg", "Recv Avg", "Send Rate", "Recv Rate", "Wire Ratio"
+        "{:<14} {:<10} {:<10} {:<10} {:<11} {:<11} {:<10}",
+        "Profile", "Payload", "Send Avg", "Recv Avg", "Send Rate", "Recv Rate", "Wire Ratio"
     );
 
-    for mode in [OperationMode::Turbo, OperationMode::Balanced] {
+    for (label, slug, mode, enc) in [
+        (
+            "direct-plain",
+            "scale-direct-plain",
+            OperationMode::Direct,
+            EncryptionMode::None,
+        ),
+        (
+            "direct",
+            "scale-direct",
+            OperationMode::Direct,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "lite",
+            "scale-lite",
+            OperationMode::Lite,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "turbo",
+            "scale-turbo",
+            OperationMode::Turbo,
+            EncryptionMode::U5sv1,
+        ),
+        (
+            "balanced",
+            "scale-balanced",
+            OperationMode::Balanced,
+            EncryptionMode::U5sv1,
+        ),
+    ] {
         let bundle = mode.resolve();
-        let ns = format!("{run_prefix}/scale-{}", mode.as_str());
+        let ns = format!("{run_prefix}/{slug}");
         let s3_tx = S3Client::with_rate_config(s3_cfg.clone(), bundle.rate.clone())?;
         let s3_rx = S3Client::with_rate_config(s3_cfg.clone(), bundle.rate.clone())?;
         let opts = ChannelOptions {
-            channel_id: format!("scale-{}", mode.as_str()),
+            channel_id: slug.to_string(),
             namespace: ns,
             psk: None,
             geometry: bundle.geometry,
+            encryption: enc,
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
             pacing: bundle.pacing,
@@ -347,7 +446,7 @@ async fn main() -> Result<()> {
         tx_ch.send(MessageKind::Binary, b"warmup", vec![]).await?;
         let (_, mut cursor, mut etag, _) = rx_ch.receive_since(0, None).await?;
 
-        for &(label, size, rounds) in &[
+        for &(size_label, size, rounds) in &[
             ("1 KiB", 1024usize, 4usize),
             ("32 KiB", 32 * 1024, 4),
             ("256 KiB", 256 * 1024, 3),
@@ -381,9 +480,9 @@ async fn main() -> Result<()> {
             let r_rate = kib / (r_avg / 1000.0);
             let ratio = wire_bytes as f64 / size as f64;
             println!(
-                "{:<10} {:<10} {:<10} {:<10} {:<11} {:<11} {:<10}",
-                mode.as_str(),
+                "{:<14} {:<10} {:<10} {:<10} {:<11} {:<11} {:<10}",
                 label,
+                size_label,
                 format!("{s_avg:.0} ms"),
                 format!("{r_avg:.0} ms"),
                 if s_rate >= 1024.0 {
@@ -452,7 +551,106 @@ async fn main() -> Result<()> {
         "Anonymous unauthenticated GET .idex -> HTTP {anon_status} (expected 403 on private bucket)"
     );
 
-    // D1: U5SV1 single-pointer magic across 4 commits -> stays constant at 13 objects!
+    // D0: Private-bucket unencrypted Direct (1+0+0) under U5SV1 single-pointer -> stays constant at 2 objects!
+    let plain_ns = format!("{run_prefix}/demo-direct-plain-fixed2");
+    let mut plain_opts = ChannelOptions::new("demo-direct-plain", &plain_ns);
+    plain_opts.geometry = OperationMode::Direct.resolve().geometry;
+    plain_opts.pacing = OperationMode::Direct.resolve().pacing;
+    plain_opts.encryption = EncryptionMode::None;
+    plain_opts.idex_magic = Some(shardveil_core::idex::IdexMagic::U5sv1);
+    plain_opts.prune_old_epochs = true;
+    let plain_ch = ShardVeilChannel::new(
+        S3Client::with_rate_config(s3_cfg.clone(), OperationMode::Direct.resolve().rate)?,
+        alice.clone(),
+        bob.public(),
+        plain_opts,
+    )?;
+    for ep in 1..=4u64 {
+        plain_ch
+            .send(
+                MessageKind::Text,
+                format!("Private COS unencrypted direct(1+0+0) readable demo message #{ep}")
+                    .as_bytes(),
+                vec![],
+            )
+            .await?;
+        let cnt = cleanup_client
+            .list_objects_v2(Some(&format!("{plain_ns}/")), None, Some(1000), None)
+            .await?
+            .objects
+            .len();
+        println!(
+            "  [Direct 1+0+0 plain U5SV1] after epoch #{ep}: live bucket objects = {cnt} (constant 1 object + 1 .idex)"
+        );
+    }
+
+    // D1: Default Direct (1+0+0, encrypted U5SV1) under SV5MP 8-history ring -> caps at exact 10 objects (9*1 + 1)!
+    let d_ring_ns = format!("{run_prefix}/demo-direct-window10");
+    let mut d_ring_opts = ChannelOptions::new("demo-direct-ring", &d_ring_ns);
+    d_ring_opts.geometry = OperationMode::Direct.resolve().geometry;
+    d_ring_opts.pacing = OperationMode::Direct.resolve().pacing;
+    d_ring_opts.idex_magic = Some(shardveil_core::idex::IdexMagic::Sv5mp);
+    d_ring_opts.prune_old_epochs = true;
+    let d_ring_ch = ShardVeilChannel::new(
+        S3Client::with_rate_config(s3_cfg.clone(), OperationMode::Direct.resolve().rate)?,
+        alice.clone(),
+        bob.public(),
+        d_ring_opts,
+    )?;
+    for ep in 1..=12u64 {
+        d_ring_ch
+            .send(
+                MessageKind::Text,
+                format!("Private COS encrypted direct(1+0+0) SV5MP demo message #{ep}").as_bytes(),
+                vec![],
+            )
+            .await?;
+        if matches!(ep, 1 | 9 | 10 | 11 | 12) {
+            let cnt = cleanup_client
+                .list_objects_v2(Some(&format!("{d_ring_ns}/")), None, Some(1000), None)
+                .await?
+                .objects
+                .len();
+            println!(
+                "  [Direct 1+0+0 SV5MP]       after epoch #{ep:>2}: live bucket objects = {cnt} (bounded <= 9*1 + 1 = 10)"
+            );
+        }
+    }
+
+    // D2: Lite (2+0+1 minimal sharding) under SV5MP 8-history ring -> caps at exact 28 objects (9*3 + 1)!
+    let l_ring_ns = format!("{run_prefix}/demo-lite-window28");
+    let mut l_ring_opts = ChannelOptions::new("demo-lite-ring", &l_ring_ns);
+    l_ring_opts.geometry = OperationMode::Lite.resolve().geometry;
+    l_ring_opts.pacing = OperationMode::Lite.resolve().pacing;
+    l_ring_opts.idex_magic = Some(shardveil_core::idex::IdexMagic::Sv5mp);
+    l_ring_opts.prune_old_epochs = true;
+    let l_ring_ch = ShardVeilChannel::new(
+        S3Client::with_rate_config(s3_cfg.clone(), OperationMode::Lite.resolve().rate)?,
+        alice.clone(),
+        bob.public(),
+        l_ring_opts,
+    )?;
+    for ep in 1..=12u64 {
+        l_ring_ch
+            .send(
+                MessageKind::Text,
+                format!("Private COS encrypted lite(2+0+1) SV5MP demo message #{ep}").as_bytes(),
+                vec![],
+            )
+            .await?;
+        if matches!(ep, 1 | 9 | 10 | 11 | 12) {
+            let cnt = cleanup_client
+                .list_objects_v2(Some(&format!("{l_ring_ns}/")), None, Some(1000), None)
+                .await?
+                .objects
+                .len();
+            println!(
+                "  [Lite   2+0+1 SV5MP]       after epoch #{ep:>2}: live bucket objects = {cnt} (bounded <= 9*3 + 1 = 28)"
+            );
+        }
+    }
+
+    // D3: U5SV1 single-pointer magic (8+0+4) across 4 commits -> stays constant at 13 objects!
     let u5_ns = format!("{run_prefix}/demo-u5sv1-fixed13");
     let mut u5_opts = ChannelOptions::new("demo-u5sv1", &u5_ns);
     u5_opts.geometry = OperationMode::Turbo.resolve().geometry;

@@ -77,7 +77,7 @@ SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" channel add "$CHANNEL_ID" \
   --psk "$PSK" \
   --pacing performance >/dev/null
 
-echo "==> [Apple Parity 3/5] Sending Epoch 1 (8+4) & Epoch 2 (8+4+4 RS + DEFLATE) from Rust CLI..."
+echo "==> [Apple Parity 3/5] Sending Epoch 1 (8+4), Epoch 2 (8+4+4 RS + DEFLATE) & Private Direct Plaintext from Rust CLI..."
 SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" send "$CHANNEL_ID" \
   "Hello from Rust CLI (8+4)!" \
   --mode balanced --pacing performance --magic SV5MP >/dev/null
@@ -86,6 +86,21 @@ RUST_RS_MSG="$(python3 -c 'print("Rust->Swift RS(8+4+4) + RFC1951 DEFLATE parity
 SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" send "$CHANNEL_ID" \
   "$RUST_RS_MSG" \
   --mode resilient --pacing performance --magic SV5MP >/dev/null
+
+PLAIN_NS="interop-plain"
+SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" channel add "${CHANNEL_ID}-plain" \
+  --provider custom \
+  --endpoint "$S3_ENDPOINT" \
+  --bucket "$S3_BUCKET" \
+  --access-key "$S3_AK" \
+  --secret-key "$S3_SK" \
+  --namespace "$PLAIN_NS" \
+  --peer "$SWIFT_PUB" \
+  --pin "$SWIFT_PIN" \
+  --mode direct \
+  --no-encrypt >/dev/null
+SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" send "${CHANNEL_ID}-plain" \
+  "Hello from Rust CLI direct(1+0+0) plaintext!" >/dev/null
 
 echo "==> [Apple Parity 4/5] Running Swift ShardVeilKit unit tests + Live Rust<->Swift Interop..."
 (
@@ -99,12 +114,17 @@ echo "==> [Apple Parity 4/5] Running Swift ShardVeilKit unit tests + Live Rust<-
   SHARDVEIL_INTEROP_CHANNEL="$CHANNEL_ID" \
   SHARDVEIL_INTEROP_NS="$NS" \
   SHARDVEIL_INTEROP_PSK="$PSK" \
+  SHARDVEIL_INTEROP_PLAIN_NS="$PLAIN_NS" \
   swift test
 )
 
-echo "==> [Apple Parity 5/5] Verifying Rust CLI decrypts Swift Epoch 3 (RS 8+4+4 + U5S2C + DEFLATE)..."
+echo "==> [Apple Parity 5/5] Verifying Rust CLI decodes Swift Epoch 3 (RS 8+4+4 + U5S2C) & Swift direct(1+0+0) plaintext..."
 EXPECTED_SWIFT_MSG="$(python3 -c 'print("Swift->Rust RS(8+4+4) + U5S2C + CryptoKit parity! " * 30, end="")')"
 RECV_OUT="$(SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" recv "$CHANNEL_ID" --from-epoch 2 --pacing performance --json)"
 echo "$RECV_OUT" | grep -Fq "$EXPECTED_SWIFT_MSG"
+
+PLAIN_OUT="$(SHARDVEIL_CONFIG_DIR="$RUST_CFG" "$AGENT_BIN" recv "${CHANNEL_ID}-plain" --from-epoch 1 --json)"
+echo "$PLAIN_OUT" | grep -Fq "Hello from Swift direct(1+0+0) plaintext!"
+echo "$PLAIN_OUT" | grep -Fq '"encryption":"none"'
 
 echo "✅ ALL RUST <-> SWIFT PARITY & LIVE INTEROP TESTS PASSED!"

@@ -32,8 +32,8 @@
 
 ## 核心能力
 
-- **默认单云公有桶点对点（零运维）**：内置 `cos` / `r2` / `aws` / `oss` / `b2` / `custom` 预设，单桶即完整落地 8 真 4 诱饵加密通信、文件传输、混合流量代理与 SSH 隧道。
-- **纵深隐蔽密码学栈**：`U5SV1` 双层认证加密（`AES-256-GCM` 内嵌 `ChaCha20-Poly1305` + `Ed25519` + 临时 `X25519` + 可选 `PSK`）→ `AONT` 全有或全无变换（防中间人部分截获）→ 内置/自定义混合组装字典（16 页双射 S-Box + 拟真路径/容器头）→ 条带交错 + **8 真 4 诱饵**固定 `N - 1` 分片 → **五魔术头原子指针 `.idex`**（`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C` 无锁 CAS 平滑兼容）。
+- **默认单云公有桶点对点 + 弹性分片（零运维）**：内置 `cos` / `r2` / `aws` / `oss` / `b2` / `custom` 预设，**默认 `direct` 模式无需分片（`1+0+0`，最低延迟与请求费）**，并可随时通过 `--mode lite`（`2+0+1` 少量分片）或 `--real-shards K --rs-parity P --decoy-shards D` 自由调整分片数，最高扩展至 `8 真 4 诱饵` / `8+4+4 RS`。
+- **可调安全栈 + 私有桶免加密选项**：默认开启 `U5SV1` 双层认证加密（`AES-256-GCM` 内嵌 `ChaCha20-Poly1305` + `Ed25519` + 临时 `X25519` + 可选 `PSK`）+ `AONT` + 混合字典 + 五魔术头原子指针 `.idex`（`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C` 无锁 CAS）；在**私有读写桶（Private ACL）**中还可按需指定 `--no-encrypt`（`--encryption none`）跳过应用层加解密以获得零加密开销与明文可观测性（加密频道具备严格防降级保护，拒绝明文注入）。
 - **隐蔽混合流量代理（SOCKS5 + HTTP/HTTPS）+ SSH 隧道**：`proxy-client` / `proxy-server` 单端口自动识别 **SOCKS5h（远端 DNS 零泄露）**、**HTTPS `CONNECT`** 与 **明文 HTTP 代理**，内置 20ms 多流合并、`--auth` 鉴权与 `--block-private` SSRF 出口防护。
 - **动态 AIMD 速率与云费用护栏**：每桶独立 AIMD 自适应防限流（遇 `429`/`503` 自动半减退避）+ 60 秒滑动流量预算上限 + `304 Not Modified` 零流量空闲轮询。
 - **高阶扩展（按需启用）**：支持**多云多桶横向分片（`KeyedSpread`）+ Reed-Solomon GF(2⁸) 容灾**（单云沦陷零泄露、整云宕机无损自愈），并可选附带自建零知识服务端 `shardveil-s3`。
@@ -43,30 +43,36 @@
 
 ## 实测 Benchmark（单云 · 腾讯云 COS 私有桶 `ap-shanghai`）
 
-> 🔒 **强烈建议使用云桶「私有读写（Private ACL）」**：ShardVeil 所有请求均使用标准 `AWS4-HMAC-SHA256` SigV4 签名，未授权公网访问直接返回 `HTTP 403 Forbidden`，与内层 `U5SV1 + AONT + 8真4诱饵` 形成云 IAM + 零知识双层防线。
+> 🔒 **推荐使用云桶「私有读写（Private ACL）」**：ShardVeil 所有请求均使用标准 `AWS4-HMAC-SHA256` SigV4 签名，未授权公网访问直接返回 `HTTP 403 Forbidden`。默认开启 `U5SV1` 端到端加密；若信任云桶私有 ACL + HTTPS，也可通过 `--no-encrypt` 关闭应用层加密，同时保留 BLAKE3 完整性校验与自动清理。
 
 以下为 `--release` 优化版本在**单云腾讯云 COS 私有桶（`ap-shanghai`，虚拟主机风格 + SigV4 + TLS Keep-Alive，默认自动清理过期分片，不可压缩随机载荷）**的实测数据（由 [`s3_bench`](crates/shardveil-core/examples/s3_bench.rs) 采集）：
 
-### 1. 四档模式实测对比（`1 KiB` 不可压缩随机载荷 · 私有 COS 桶）
+### 1. 全档分片与加密模式实测对比（`1 KiB` 不可压缩随机载荷 · 私有 COS 桶）
 
-| 模式 (`--mode`) | 分片布局 (`K+P+D`) | 单片大小 | 诱饵掩护读 | Send P50 / Avg | Recv P50 / Avg | 单次总传输 | 适用场景 |
+| 模式 / 配置 | 加密 | 分片 (`K+P+D`) | 单片大小 | Send P50 / Avg | Recv P50 / Avg | 单次总传输 | 适用场景 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `8 + 0 + 4` (`12`) | `288 B` | 跳过 (`-33%`) | **363 ms** / 361 ms | **229 ms** / 247 ms | `3.4 KiB` | **流量代理（SOCKS5/HTTP）& SSH 隧道**、省流低延迟 |
-| **`balanced`** *(默认)* | `8 + 0 + 4` (`12`) | `4,128 B` | 全量 (`12`) | **735 ms** / 738 ms | **489 ms** / 484 ms | `48.4 KiB` | 隐蔽、安全、成本与延迟最佳平衡 |
-| **`resilient`** | `8 + 4 + 4` (`16`) | `4,128 B` | 全量 (`16`) | **751 ms** / 745 ms | **579 ms** / 580 ms | `64.5 KiB` | 高丢包自愈 / **多云扩展整云宕机容灾** |
-| **`ghost`** | `8 + 0 + 4` (`12`) | `16,416 B` | 全量 (`12`) | **2,306 ms** / 2,230 ms | **1,726 ms** / 1,727 ms | `192.4 KiB` | 极致隐蔽、严苛流量分析与时序对抗 |
+| **`direct --no-encrypt`** | `none` | `1 + 0 + 0` (`1`) | `1,109 B` | **273 ms** / 264 ms | **143 ms** / 144 ms | **`1.1 KiB`** | **私有桶极速免加密**：零加解密、仅 2 次请求、明文可读 |
+| **`direct`** *(默认)* | `u5sv1` | `1 + 0 + 0` (`1`) | `1,392 B` | **261 ms** / 291 ms | **134 ms** / 127 ms | **`1.4 KiB`** | **默认推荐**：无分片极低延迟/成本 + 完整端到端加密 |
+| **`lite`** | `u5sv1` | `2 + 0 + 1` (`3`) | `736 B` | **306 ms** / 333 ms | **131 ms** / 134 ms | `2.2 KiB` | **少量分片**：轻量 AONT + 1 诱饵，请求数仅 `8+4` 的 1/4 |
+| **`turbo`** | `u5sv1` | `8 + 0 + 4` (`12`) | `288 B` | **414 ms** / 385 ms | **215 ms** / 228 ms | `3.4 KiB` | 高速 `8+4` 分片（跳过诱饵 GET，省 33% 流量） |
+| **`balanced`** | `u5sv1` | `8 + 0 + 4` (`12`) | `4,128 B` | **726 ms** / 750 ms | **513 ms** / 506 ms | `48.4 KiB` | 经典 `8+4` 隐蔽分片、4 KiB 填充 + 全诱饵掩护读 |
+| **`resilient`** | `u5sv1` | `8 + 4 + 4` (`16`) | `4,128 B` | **767 ms** / 751 ms | **557 ms** / 558 ms | `64.5 KiB` | 高丢包自愈 / **多云扩展整云宕机容灾** |
+| **`ghost`** | `u5sv1` | `8 + 0 + 4` (`12`) | `16,416 B` | **2,123 ms** / 2,112 ms | **1,794 ms** / 1,763 ms | `192.4 KiB` | 极致隐蔽、16 KiB 统一填充与强抖动对抗 |
+
+> 分片数可任意定制：`--real-shards K`（`>= 1`）、`--rs-parity P`（`>= 0`）、`--decoy-shards D`（`>= 0`），接收端根据 `.idex` 自动适配，无需重启或重新配对。
 
 ### 2. 载荷吞吐扩展与传输放大率（私有 COS 桶 · 不可压缩随机字节）
 
-| 模式 | 明文载荷 | Send Avg | Recv Avg | 有效上行吞吐 | 有效下行吞吐 | 线缆放大率 |
+| 配置 | 明文载荷 | Send Avg | Recv Avg | 有效上行吞吐 | 有效下行吞吐 | 线缆放大率 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `1 KiB` | `355 ms` | `200 ms` | `2.8 KiB/s` | `5.0 KiB/s` | `3.38x` |
-| **`turbo`** | `32 KiB` | `409 ms` | `219 ms` | `78.3 KiB/s` | `146.4 KiB/s` | `1.54x` |
-| **`turbo`** | `256 KiB` | `569 ms` | `225 ms` | `450.1 KiB/s` | **`1.11 MiB/s`** | `1.50x` |
-| **`turbo`** | `1 MiB` | `556 ms` | `256 ms` | **`1.80 MiB/s`** | **`3.91 MiB/s`** | **`1.50x`** |
-| **`balanced`** | `32 KiB` | `721 ms` | `593 ms` | `44.4 KiB/s` | `54.0 KiB/s` | `1.54x` |
-| **`balanced`** | `256 KiB` | `939 ms` | `494 ms` | `272.5 KiB/s` | `517.7 KiB/s` | `1.50x` |
-| **`balanced`** | `1 MiB` | `861 ms` | `581 ms` | **`1.16 MiB/s`** | **`1.72 MiB/s`** | **`1.50x`** |
+| **`direct --no-encrypt`** | `1 KiB` | `205 ms` | `125 ms` | `4.9 KiB/s` | `8.0 KiB/s` | **`1.08x`** |
+| **`direct --no-encrypt`** | `256 KiB` | `414 ms` | `169 ms` | `618.0 KiB/s` | **`1.48 MiB/s`** | **`1.00x`** |
+| **`direct --no-encrypt`** | `1 MiB` | `491 ms` | `365 ms` | **`2.04 MiB/s`** | **`2.74 MiB/s`** | **`1.00x`** |
+| **`direct`** *(默认)* | `256 KiB` | `391 ms` | `170 ms` | `655.0 KiB/s` | **`1.47 MiB/s`** | **`1.00x`** |
+| **`direct`** *(默认)* | `1 MiB` | `572 ms` | `246 ms` | **`1.75 MiB/s`** | **`4.06 MiB/s`** | **`1.00x`** |
+| **`lite` (`2+0+1`)** | `1 MiB` | `512 ms` | `227 ms` | **`1.95 MiB/s`** | **`4.41 MiB/s`** | `1.50x` |
+| **`turbo` (`8+0+4`)** | `1 MiB` | `599 ms` | `280 ms` | `1.67 MiB/s` | `3.57 MiB/s` | `1.50x` |
+| **`balanced` (`8+0+4`)** | `1 MiB` | `853 ms` | `648 ms` | `1.17 MiB/s` | `1.54 MiB/s` | `1.50x` |
 
 ### 3. 对象数有界不膨胀实测（默认自动清理）& 微基准
 
@@ -75,11 +81,12 @@
 | 验证项（私有 COS `ap-shanghai` 实测） | 实测结果 | 说明 |
 | --- | --- | --- |
 | **匿名公网访问 `.idex`** | **`HTTP 403 Forbidden`** | 私有桶零暴露，仅 SigV4 持密方读写 |
-| **`U5SV1` 单指针连发 4 轮** | **`13 → 13 → 13 → 13` 个对象** | **严格 `O(1)` 恒定**（12 分片 + 1 `.idex`），绝不膨胀 |
-| **`SV5MP` 8 步滑窗连发 12 轮** | **`13 → 109 → 109 → 109` 个对象** | **严格封顶 `9 × 12 + 1 = 109`**（第 10 轮起自动回收旧片） |
-| **空闲 `.idex` 条件轮询 (`304`)** | **P50 `48.4 ms` / P95 `58.2 ms`** | 响应体 **`0 B`**，长驻监听零下行流量费 |
-| **本地 CPU 流水线（Apple Silicon）** | `1 KiB`: `0.70 / 0.50 ms`；`1 MiB`: **`58.3 / 72.0 MB/s`** | 本地加密+AONT+分片开销 `< 1 ms`，`RS(8+4)` 仍达 `48.5 / 67.6 MB/s` |
-| **混合流量代理实测（COS `turbo`）** | `SOCKS5h` **`2.57 s`** / `HTTP CONNECT` **`2.93 s`** | 含建连+响应两轮双向 S3 往返；流式传输达 `1.80 / 3.91 MiB/s` |
+| **`direct (1+0+0)` 单指针 / 8 步滑窗** | **`2` 个对象**（`U5SV1`） / 封顶 **`10`**（`SV5MP`） | 极简对象数，绝不膨胀 |
+| **`lite (2+0+1)` 8 步滑窗连发 12 轮** | **`4 → 28 → 28 → 28` 个对象** | 严格封顶 `9 × 3 + 1 = 28` |
+| **`8+0+4` 单指针 / 8 步滑窗连发 12 轮** | **`13`**（`U5SV1`） / 封顶 **`109`**（`SV5MP`） | 严格封顶 `9 × 12 + 1 = 109` |
+| **空闲 `.idex` 条件轮询 (`304`)** | **P50 `50.1 ms` / P95 `58.1 ms`** | 响应体 **`0 B`**，长驻监听零下行流量费 |
+| **本地 CPU 流水线（Apple Silicon `1 MiB`）** | `direct plain`: **`227 / 1,410 MB/s`**；`direct u5sv1`: `52.7 / 66.0 MB/s` | 免加密模式 `1 KiB` 仅 `0.05 / 0.03 ms` |
+| **混合流量代理实测（私有 COS `direct`）** | 明文 `SOCKS5h` **`2.00 s`** / `CONNECT` **`2.17 s`**；加密 `2.44 s` / `2.35 s` | 对比 `8+4 turbo` 减少 83% S3 请求数，吞吐达 `2.04 / 4.06 MiB/s` |
 
 <details>
 <summary>在你的云桶上复现同款 Benchmark</summary>
@@ -122,11 +129,15 @@ irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | ie
 # 1. 双端初始化本地身份并交换公钥行
 shardveil init
 
-# 2. 创建单云频道（默认仅需 1 个公有云桶；同样支持 --provider r2 / aws / oss / b2）
+# 2. 创建单云频道（默认 --mode direct 无分片 + U5SV1 端到端加密；私有桶可加 --no-encrypt）
 shardveil channel add ops \
-  --provider cos --region ap-guangzhou --bucket your-cos-bucket \
+  --provider cos --region ap-shanghai --bucket your-private-cos-bucket \
   --access-key "$COS_AK" --secret-key "$COS_SK" \
-  --peer "shardveil-v1 <PEER_PUB>" --mode balanced --max-mb-per-min 32
+  --peer "shardveil-v1 <PEER_PUB>"
+# 按需自定义分片或私有桶免加密：
+#   --mode lite                           # 少量分片 (2真1诱饵)
+#   --real-shards 4 --decoy-shards 1      # 任意自定义分片数
+#   --no-encrypt                          # 私有桶可选不加密（仅建议 Private ACL 桶）
 
 # 3. 混合流量代理（单端口自动支持 SOCKS5h 远端 DNS + HTTP/HTTPS CONNECT）
 shardveil proxy-server ops --block-private                      # 远端出口节点
@@ -134,10 +145,11 @@ shardveil proxy-client ops --listen 127.0.0.1:10808             # 本机入口�
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h 零本地 DNS 泄露
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS 代理
 
-# 4. 固定目标 SSH 隧道 & 加密消息/文件
-shardveil tunnel-server ops --target 127.0.0.1:22 --mode turbo
-shardveil tunnel-client ops --listen 127.0.0.1:10022 --mode turbo
+# 4. 固定目标 SSH 隧道 & 消息/文件（支持单次 --mode / --real-shards 覆盖）
+shardveil tunnel-server ops --target 127.0.0.1:22
+shardveil tunnel-client ops --listen 127.0.0.1:10022
 shardveil send ops "hello shardveil"
+shardveil send ops "stealth drop" --mode balanced               # 单次切回 8真4诱饵隐蔽发送
 shardveil send ops --file ./secret.tar.gz && shardveil recv ops --out-dir ./received
 
 # （可选扩展）追加第 2/3 家云厂商桶并切换 --mode resilient 开启多云横向分片与整云容灾：

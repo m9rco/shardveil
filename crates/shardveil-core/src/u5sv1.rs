@@ -26,8 +26,11 @@ use zeroize::Zeroize;
 /// 5-byte magic header for U5SV1 envelopes.
 pub const U5SV1_MAGIC: [u8; 5] = *b"U5SV1";
 pub const U5SV1_VERSION: u8 = 0x01;
+/// Suite 0x00 = Plaintext frame (NO encryption; opt-in only for private-ACL cloud buckets).
+pub const U5SV1_SUITE_PLAINTEXT_NONE: u8 = 0x00;
 /// Suite 0x01 = Inner AES-256-GCM + Outer ChaCha20-Poly1305 + Ed25519 + X25519 + HKDF-SHA256.
 pub const U5SV1_SUITE_AES256GCM_CHACHA20POLY1305: u8 = 0x01;
+const PLAINTEXT_META_LEN: usize = 1 + 8; // kind (1B) + timestamp_ms (8B)
 
 pub const U5SV1_HEADER_LEN: usize = 5 + 1 + 1 + 1 + 8 + 8 + 16 + 32 + 4; // 76 bytes
 pub const AEAD_TAG_LEN: usize = 16;
@@ -540,6 +543,141 @@ pub fn open_u5sv1(
     })
 }
 
+/// Frame a plaintext payload WITHOUT application-layer encryption (`suite = 0x00`).
+///
+/// Intended strictly for private-ACL cloud S3 buckets already protected by TLS + SigV4 IAM,
+/// eliminating AEAD, X25519, and Ed25519 CPU overhead while retaining framing, optional DEFLATE
+/// compression, and sender identity binding.
+pub fn seal_plaintext_u5sv1(
+    sender: &IdentityKeyPair,
+    plaintext: &[u8],
+    opts: &SealOptions<'_>,
+) -> Result<(Vec<u8>, [u8; 16])> {
+    ensure!(
+        plaintext.len() <= MAX_ENVELOPE_PAYLOAD,
+        "plaintext exceeds max U5SV1 payload size ({} > {})",
+        plaintext.len(),
+        MAX_ENVELOPE_PAYLOAD
+    );
+
+    let envelope_id = opts.envelope_id.unwrap_or_else(|| {
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        id
+    });
+
+    let mut outer_flags: u8 = 0;
+    let payload_bytes: Vec<u8> = if plaintext.len() >= COMPRESS_MIN_BYTES {
+        let mut enc = DeflateEncoder::new(Vec::with_capacity(plaintext.len()), Compression::fast());
+        enc.write_all(plaintext)?;
+        let compressed = enc.finish()?;
+        if compressed.len() < plaintext.len() {
+            outer_flags |= FLAG_COMPRESSED;
+            compressed
+        } else {
+            plaintext.to_vec()
+        }
+    } else {
+        plaintext.to_vec()
+    };
+
+    let sender_pub = sender.public();
+    let frame_len = (PLAINTEXT_META_LEN + payload_bytes.len()) as u32;
+    let mut out = Vec::with_capacity(U5SV1_HEADER_LEN + PLAINTEXT_META_LEN + payload_bytes.len());
+    out.extend_from_slice(&U5SV1_MAGIC);
+    out.push(U5SV1_VERSION);
+    out.push(outer_flags);
+    out.push(U5SV1_SUITE_PLAINTEXT_NONE);
+    out.extend_from_slice(&opts.epoch.to_be_bytes());
+    out.extend_from_slice(&opts.seq.to_be_bytes());
+    out.extend_from_slice(&envelope_id);
+    out.extend_from_slice(&sender_pub.ed25519_pub);
+    out.extend_from_slice(&frame_len.to_be_bytes());
+    debug_assert_eq!(out.len(), U5SV1_HEADER_LEN);
+    out.push(opts.kind as u8);
+    out.extend_from_slice(&opts.timestamp_ms.to_be_bytes());
+    out.extend_from_slice(&payload_bytes);
+    Ok((out, envelope_id))
+}
+
+/// Open an unencrypted `U5SV1` plaintext frame (`suite = 0x00`).
+///
+/// Only invoked when the local channel explicitly opts into `EncryptionMode::None`.
+pub fn open_plaintext_u5sv1(
+    expected_sender: &PublicIdentity,
+    envelope: &[u8],
+) -> Result<PlainMessage> {
+    ensure!(
+        envelope.len() >= U5SV1_HEADER_LEN + PLAINTEXT_META_LEN,
+        "U5SV1 plaintext frame truncated ({} bytes)",
+        envelope.len()
+    );
+    let header = &envelope[..U5SV1_HEADER_LEN];
+    ensure!(
+        bool::from(header[0..5].ct_eq(&U5SV1_MAGIC)),
+        "invalid U5SV1 magic header"
+    );
+    let version = header[5];
+    ensure!(
+        version == U5SV1_VERSION,
+        "unsupported U5SV1 version: {version}"
+    );
+    let outer_flags = header[6];
+    let suite = header[7];
+    ensure!(
+        suite == U5SV1_SUITE_PLAINTEXT_NONE,
+        "expected plaintext U5SV1 suite 0x00, got 0x{suite:02x}"
+    );
+
+    let epoch = u64::from_be_bytes(header[8..16].try_into()?);
+    let seq = u64::from_be_bytes(header[16..24].try_into()?);
+    let mut envelope_id = [0u8; 16];
+    envelope_id.copy_from_slice(&header[24..40]);
+    let mut sender_ed25519_pub = [0u8; 32];
+    sender_ed25519_pub.copy_from_slice(&header[40..72]);
+    ensure!(
+        bool::from(sender_ed25519_pub.ct_eq(&expected_sender.ed25519_pub)),
+        "U5SV1 plaintext sender identity does not match pinned peer"
+    );
+    let frame_len = u32::from_be_bytes(header[72..76].try_into()?) as usize;
+
+    let frame = &envelope[U5SV1_HEADER_LEN..];
+    ensure!(
+        frame.len() == frame_len && frame.len() >= PLAINTEXT_META_LEN,
+        "U5SV1 plaintext frame length mismatch (header={frame_len}, actual={})",
+        frame.len()
+    );
+
+    let kind = MessageKind::from_u8(frame[0])?;
+    let timestamp_ms = u64::from_be_bytes(frame[1..9].try_into()?);
+    let raw_payload = &frame[9..];
+
+    let body = if (outer_flags & FLAG_COMPRESSED) != 0 {
+        let dec = DeflateDecoder::new(raw_payload);
+        let mut out = Vec::new();
+        dec.take((MAX_ENVELOPE_PAYLOAD + 1) as u64)
+            .read_to_end(&mut out)
+            .context("U5SV1 plaintext DEFLATE decompression failed")?;
+        ensure!(
+            out.len() <= MAX_ENVELOPE_PAYLOAD,
+            "decompressed payload exceeds max U5SV1 limit"
+        );
+        out
+    } else {
+        raw_payload.to_vec()
+    };
+
+    Ok(PlainMessage {
+        kind,
+        epoch,
+        seq,
+        timestamp_ms,
+        envelope_id,
+        sender_ed25519_pub,
+        body,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,5 +756,28 @@ mod tests {
 
         // Wrong channel AAD
         assert!(open_u5sv1(&bob, &alice.public(), "other", Some(b"psk-alpha"), &env).is_err());
+    }
+
+    #[test]
+    fn u5sv1_plaintext_roundtrip_and_strict_downgrade_rejection() {
+        let alice = IdentityKeyPair::from_master_seed([0x06; 32]);
+        let bob = IdentityKeyPair::from_master_seed([0x07; 32]);
+
+        let opts = SealOptions::new("priv-bucket", 3, 3, MessageKind::Text);
+        let (plain_env, id) =
+            seal_plaintext_u5sv1(&alice, b"hello private cos bucket", &opts).unwrap();
+        // Plaintext payload bytes are directly present in unencrypted frame
+        assert!(
+            plain_env
+                .windows(b"hello private cos bucket".len())
+                .any(|w| w == b"hello private cos bucket")
+        );
+        let opened = open_plaintext_u5sv1(&alice.public(), &plain_env).unwrap();
+        assert_eq!(opened.body, b"hello private cos bucket");
+        assert_eq!(opened.envelope_id, id);
+        assert_eq!(opened.epoch, 3);
+
+        // CRITICAL: encrypted open_u5sv1 MUST reject plaintext suite 0x00 (anti-downgrade!)
+        assert!(open_u5sv1(&bob, &alice.public(), "priv-bucket", None, &plain_env).is_err());
     }
 }

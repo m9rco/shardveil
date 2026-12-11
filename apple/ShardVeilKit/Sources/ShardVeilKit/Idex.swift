@@ -6,6 +6,7 @@ import Foundation
 public let idexObjectSuffix = ".idex"
 public let idexMagicLen = 5
 public let idexRingWindowMax = 8
+public let flagIdexPlaintext: UInt8 = 0x04
 
 private let idx5aDisguisePrefix = Data("{\"schema\":\"metrics.idx\",\"v\":2}  ".utf8)
 private let idexKeyDomain = "shardveil-idex-aead-key-v1"
@@ -85,6 +86,7 @@ public struct EpochCommit: Codable, Equatable, Sendable {
     public var geometry: ShardGeometry
     public var codebook_id: [UInt8] // 16 bytes
     public var shard_root_hash: [UInt8] // 32 bytes
+    public var encryption: EncryptionMode
 
     public init(
         epoch: UInt64,
@@ -94,7 +96,8 @@ public struct EpochCommit: Codable, Equatable, Sendable {
         aontLen: Int,
         geometry: ShardGeometry,
         codebookId: Data,
-        shardRootHash: Data
+        shardRootHash: Data,
+        encryption: EncryptionMode = .u5sv1
     ) {
         self.epoch = epoch
         self.committed_at_ms = committedAtMs
@@ -104,6 +107,20 @@ public struct EpochCommit: Codable, Equatable, Sendable {
         self.geometry = geometry
         self.codebook_id = Array(codebookId)
         self.shard_root_hash = Array(shardRootHash)
+        self.encryption = encryption
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.epoch = try c.decode(UInt64.self, forKey: .epoch)
+        self.committed_at_ms = try c.decode(UInt64.self, forKey: .committed_at_ms)
+        self.envelope_id = try c.decode([UInt8].self, forKey: .envelope_id)
+        self.mix_salt = try c.decode([UInt8].self, forKey: .mix_salt)
+        self.aont_len = try c.decode(Int.self, forKey: .aont_len)
+        self.geometry = try c.decode(ShardGeometry.self, forKey: .geometry)
+        self.codebook_id = try c.decode([UInt8].self, forKey: .codebook_id)
+        self.shard_root_hash = try c.decode([UInt8].self, forKey: .shard_root_hash)
+        self.encryption = try c.decodeIfPresent(EncryptionMode.self, forKey: .encryption) ?? .u5sv1
     }
 }
 
@@ -232,13 +249,17 @@ public func peekIdexMagic(_ raw: Data) throws -> IdexMagic {
 public func encodeIdex(
     doc: IdexDocument,
     channelRootKey: Data,
-    channelId: String
+    channelId: String,
+    encryption: EncryptionMode = .u5sv1
 ) throws -> Data {
     try doc.current.geometry.validate()
 
     let magic = doc.magic
-    let flags: UInt8 = (magic.supportsHistoryRing ? 1 : 0) | ((magic.supportsTlvExtensions ? 1 : 0) << 1)
-    let nonceBytes = try randomBytes(12)
+    var flags: UInt8 = (magic.supportsHistoryRing ? 1 : 0) | ((magic.supportsTlvExtensions ? 1 : 0) << 1)
+    if !encryption.isEncrypted {
+        flags |= flagIdexPlaintext
+    }
+    let nonceBytes = encryption.isEncrypted ? try randomBytes(12) : Data(count: 12)
     let disguise = (magic == .idx5a) ? idx5aDisguisePrefix : Data()
 
     let encoder = JSONEncoder()
@@ -261,14 +282,22 @@ public func encodeIdex(
         plaintext = try encoder.encode(doc)
     }
 
+    let wireBodyLen = encryption.isEncrypted ? (plaintext.count + 16) : plaintext.count
     var header = Data(capacity: 24 + disguise.count)
     header.append(magic.magicBytes)
     header.append(magic.formatVersion)
     header.append(flags)
     header.append(UInt8(disguise.count))
     header.append(nonceBytes)
-    header.append(uint32BE(UInt32(plaintext.count + 16)))
+    header.append(uint32BE(UInt32(wireBodyLen)))
     header.append(disguise)
+
+    if !encryption.isEncrypted {
+        var out = Data(capacity: header.count + plaintext.count)
+        out.append(header)
+        out.append(plaintext)
+        return out
+    }
 
     var aad = Data(capacity: idexAadPrefix.count + channelId.utf8.count + header.count)
     aad.append(idexAadPrefix)
@@ -293,42 +322,57 @@ public func encodeIdex(
 public func decodeIdex(
     raw: Data,
     channelRootKey: Data,
-    channelId: String
+    channelId: String,
+    allowPlaintext: Bool = false
 ) throws -> IdexDocument {
-    guard raw.count >= 24 + 16 else {
+    guard raw.count >= 24 else {
         throw ShardVeilError.idexFailure(".idex object too short (\(raw.count) bytes)")
     }
 
     let magic = try IdexMagic.fromBytes(raw)
+    let flags = raw[6]
+    let isPlaintext = (flags & flagIdexPlaintext) != 0
     let disguiseLen = Int(raw[7])
     let nonceBytes = raw.subdata(in: 8..<20)
-    let ctLen = Int(readUInt32BE(raw, at: 20))
+    let bodyLen = Int(readUInt32BE(raw, at: 20))
     let headerEnd = 24 + disguiseLen
-    guard headerEnd + ctLen == raw.count, ctLen >= 16 else {
+    guard headerEnd + bodyLen == raw.count else {
         throw ShardVeilError.idexFailure(".idex length mismatch")
     }
 
     let header = raw.subdata(in: 0..<headerEnd)
-    let ctAndTag = raw.subdata(in: headerEnd..<raw.count)
+    let body = raw.subdata(in: headerEnd..<raw.count)
 
-    var aad = Data(capacity: idexAadPrefix.count + channelId.utf8.count + header.count)
-    aad.append(idexAadPrefix)
-    aad.append(Data(channelId.utf8))
-    aad.append(header)
-
-    let keyBytes = deriveIdexKey(channelRootKey: channelRootKey, channelId: channelId)
-    let ct = ctAndTag.subdata(in: 0..<(ctAndTag.count - 16))
-    let tag = ctAndTag.subdata(in: (ctAndTag.count - 16)..<ctAndTag.count)
-    let box = try ChaChaPoly.SealedBox(
-        nonce: try ChaChaPoly.Nonce(data: nonceBytes),
-        ciphertext: ct,
-        tag: tag
-    )
     let plaintext: Data
-    do {
-        plaintext = try ChaChaPoly.open(box, using: SymmetricKey(data: keyBytes), authenticating: aad)
-    } catch {
-        throw ShardVeilError.idexFailure(".idex AEAD authentication failed")
+    if isPlaintext {
+        guard allowPlaintext else {
+            throw ShardVeilError.idexFailure(
+                "refusing unencrypted .idex pointer on an encrypted channel (enable plaintext mode only on private buckets)"
+            )
+        }
+        plaintext = body
+    } else {
+        guard body.count >= 16 else {
+            throw ShardVeilError.idexFailure(".idex AEAD ciphertext truncated")
+        }
+        var aad = Data(capacity: idexAadPrefix.count + channelId.utf8.count + header.count)
+        aad.append(idexAadPrefix)
+        aad.append(Data(channelId.utf8))
+        aad.append(header)
+
+        let keyBytes = deriveIdexKey(channelRootKey: channelRootKey, channelId: channelId)
+        let ct = body.subdata(in: 0..<(body.count - 16))
+        let tag = body.subdata(in: (body.count - 16)..<body.count)
+        let box = try ChaChaPoly.SealedBox(
+            nonce: try ChaChaPoly.Nonce(data: nonceBytes),
+            ciphertext: ct,
+            tag: tag
+        )
+        do {
+            plaintext = try ChaChaPoly.open(box, using: SymmetricKey(data: keyBytes), authenticating: aad)
+        } catch {
+            throw ShardVeilError.idexFailure(".idex AEAD authentication failed")
+        }
     }
 
     let decoder = JSONDecoder()

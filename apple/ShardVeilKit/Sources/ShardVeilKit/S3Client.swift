@@ -571,14 +571,20 @@ public struct BucketRouter: Sendable {
         idexKey: String,
         channelRootKey: Data,
         channelId: String,
-        ifNoneMatchPrimary: String? = nil
+        ifNoneMatchPrimary: String? = nil,
+        allowPlaintext: Bool = false
     ) async throws -> FetchedIdex? {
         if targets.count == 1 {
             guard let obj = try await targets[0].s3.getObject(key: idexKey, ifNoneMatch: ifNoneMatchPrimary) else {
                 return nil
             }
             let magic = try peekIdexMagic(obj.body)
-            let doc = try decodeIdex(raw: obj.body, channelRootKey: channelRootKey, channelId: channelId)
+            let doc = try decodeIdex(
+                raw: obj.body,
+                channelRootKey: channelRootKey,
+                channelId: channelId,
+                allowPlaintext: allowPlaintext
+            )
             return FetchedIdex(
                 bucketIndex: 0,
                 bucketName: targets[0].name,
@@ -599,7 +605,12 @@ public struct BucketRouter: Sendable {
                 if let obj = try await target.s3.getObject(key: idexKey) {
                     reachableMirrors += 1
                     if let magic = try? peekIdexMagic(obj.body),
-                       let doc = try? decodeIdex(raw: obj.body, channelRootKey: channelRootKey, channelId: channelId)
+                       let doc = try? decodeIdex(
+                           raw: obj.body,
+                           channelRootKey: channelRootKey,
+                           channelId: channelId,
+                           allowPlaintext: allowPlaintext
+                       )
                     {
                         if best == nil || doc.current.epoch > best!.document.current.epoch {
                             best = FetchedIdex(

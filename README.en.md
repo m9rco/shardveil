@@ -32,8 +32,8 @@
 
 ## Core Capabilities
 
-- **Single-Cloud P2P by Default (Zero Ops)**: Built-in `cos` / `r2` / `aws` / `oss` / `b2` / `custom` presets turn any single S3-compatible bucket into a complete covert messaging, file transfer, traffic proxy, and SSH tunnel relay.
-- **Defense-in-Depth Cryptographic Stack**: `U5SV1` double-layer AEAD (`AES-256-GCM` inside `ChaCha20-Poly1305` + `Ed25519` + ephemeral `X25519` + optional `PSK`) → `AONT` (BLAKE3 XOF, defeating MITM partial capture) → Built-in/custom hybrid assembly `Codebook` (16 bijective S-box pages + benign S3 keys) → Stripe interleaving + **8 real / 4 decoy** `(N-1)` shards → **Five-magic-header `.idex` atomic pointer** (`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C` lock-free CAS).
+- **Single-Cloud P2P + Adjustable Sharding (Zero Ops)**: Built-in `cos` / `r2` / `aws` / `oss` / `b2` / `custom` presets. **Defaults to `direct` (`1+0+0`, zero sharding)** for minimal latency and request count; scale up anytime to `--mode lite` (`2+0+1`), custom `--real-shards K --rs-parity P --decoy-shards D`, or full covert `8+4` / `8+4+4 RS`.
+- **Tunable Cryptographic Stack + Private-Bucket Plaintext Option**: Defaults to `U5SV1` double-layer AEAD (`AES-256-GCM` inside `ChaCha20-Poly1305` + `Ed25519` + ephemeral `X25519` + optional `PSK`) + `AONT` + hybrid `Codebook` + five-magic-header `.idex` (`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C` lock-free CAS). For **private-ACL buckets**, opt into `--no-encrypt` (`--encryption none`) to bypass application-layer encryption for zero crypto overhead (strict anti-downgrade guard prevents plaintext injection on encrypted channels).
 - **Covert Mixed Traffic Proxy (SOCKS5 + HTTP/HTTPS) & SSH Tunnel**: `proxy-client` / `proxy-server` expose one unified local port (`127.0.0.1:10808`) auto-detecting **SOCKS5h (remote DNS, zero local DNS leak)**, **HTTPS `CONNECT`**, and **plain HTTP proxying**, with 20 ms multi-stream coalescing, `--auth`, and `--block-private` SSRF protection.
 - **Dynamic AIMD Rate & Cost Guardrails**: Per-bucket AIMD anti-throttling (`429`/`503` halving) + 60-second byte budget cap + `304 Not Modified` zero-egress idle polling.
 - **Optional Extensions**: Scale horizontally across **multiple cloud providers (`KeyedSpread`) + GF(2⁸) Reed-Solomon** to survive full cloud outages with zero single-cloud leakage, or deploy the optional self-hosted `shardveil-s3` server for air-gapped / ephemeral RAM-only relays.
@@ -43,30 +43,36 @@
 
 ## Real-World Benchmark (Single-Cloud · Private Tencent Cloud COS `ap-shanghai`)
 
-> 🔒 **Private Buckets Recommended (Private ACL)**: Every ShardVeil request uses `AWS4-HMAC-SHA256` SigV4 signing; unauthenticated public access gets `HTTP 403 Forbidden`, combining cloud IAM access control with zero-knowledge `U5SV1 + AONT + 8+4` sharding.
+> 🔒 **Private Buckets Recommended (Private ACL)**: Every ShardVeil request uses `AWS4-HMAC-SHA256` SigV4 signing; unauthenticated public access gets `HTTP 403 Forbidden`. E2E `U5SV1` encryption is on by default, and private buckets can optionally pass `--no-encrypt` for zero-crypto raw transport while preserving BLAKE3 integrity and auto-pruning.
 
 Measured with `--release` on a **single private Tencent Cloud COS bucket (`ap-shanghai`, virtual-host-style, AWS SigV4, warm TLS keep-alive, default auto-pruning enabled, incompressible random payloads)** via [`s3_bench`](crates/shardveil-core/examples/s3_bench.rs):
 
-### 1. Operation Mode Comparison (`1 KiB` incompressible payload · Private COS)
+### 1. Sharding & Encryption Mode Comparison (`1 KiB` incompressible payload · Private COS)
 
-| Mode (`--mode`) | Shards (`K+P+D`) | Per-Shard | Decoy Reads | Send P50 / Avg | Recv P50 / Avg | Total Wire | Best For |
+| Mode / Profile | Enc | Shards (`K+P+D`) | Per-Shard | Send P50 / Avg | Recv P50 / Avg | Total Wire | Best For |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `8 + 0 + 4` (`12`) | `288 B` | Skip (`-33%`) | **363 ms** / 361 ms | **229 ms** / 247 ms | `3.4 KiB` | **Traffic Proxy (SOCKS5/HTTP) & SSH tunnels** |
-| **`balanced`** *(default)* | `8 + 0 + 4` (`12`) | `4,128 B` | Full (`12`) | **735 ms** / 738 ms | **489 ms** / 484 ms | `48.4 KiB` | Everyday stealth, safety & latency balance |
-| **`resilient`** | `8 + 4 + 4` (`16`) | `4,128 B` | Full (`16`) | **751 ms** / 745 ms | **579 ms** / 580 ms | `64.5 KiB` | High loss healing / **multi-cloud outage extension** |
-| **`ghost`** | `8 + 0 + 4` (`12`) | `16,416 B` | Full (`12`) | **2,306 ms** / 2,230 ms | **1,726 ms** / 1,727 ms | `192.4 KiB` | Maximum stealth & traffic-analysis resistance |
+| **`direct --no-encrypt`** | `none` | `1 + 0 + 0` (`1`) | `1,109 B` | **273 ms** / 264 ms | **143 ms** / 144 ms | **`1.1 KiB`** | **Private-bucket plaintext**: zero crypto, 2 requests, inspectable |
+| **`direct`** *(default)* | `u5sv1` | `1 + 0 + 0` (`1`) | `1,392 B` | **261 ms** / 291 ms | **134 ms** / 127 ms | **`1.4 KiB`** | **Default**: zero-sharding speed & low cost + full E2E encryption |
+| **`lite`** | `u5sv1` | `2 + 0 + 1` (`3`) | `736 B` | **306 ms** / 333 ms | **131 ms** / 134 ms | `2.2 KiB` | **Minimal sharding**: AONT + 1 decoy at 1/4 the requests of `8+4` |
+| **`turbo`** | `u5sv1` | `8 + 0 + 4` (`12`) | `288 B` | **414 ms** / 385 ms | **215 ms** / 228 ms | `3.4 KiB` | Fast `8+4` sharding (skip decoy GETs, -33% egress) |
+| **`balanced`** | `u5sv1` | `8 + 0 + 4` (`12`) | `4,128 B` | **726 ms** / 750 ms | **513 ms** / 506 ms | `48.4 KiB` | Classic `8+4` covert sharding, 4 KiB padding + full decoy reads |
+| **`resilient`** | `u5sv1` | `8 + 4 + 4` (`16`) | `4,128 B` | **767 ms** / 751 ms | **557 ms** / 558 ms | `64.5 KiB` | High loss healing / **multi-cloud outage extension** |
+| **`ghost`** | `u5sv1` | `8 + 0 + 4` (`12`) | `16,416 B` | **2,123 ms** / 2,112 ms | **1,794 ms** / 1,763 ms | `192.4 KiB` | Maximum stealth, 16 KiB uniform padding & heavy jitter |
+
+> Customize shard counts freely anytime via `--real-shards K` (`>= 1`), `--rs-parity P` (`>= 0`), and `--decoy-shards D` (`>= 0`) — receivers adapt automatically per commit from `.idex`.
 
 ### 2. Payload Scaling & Effective Throughput (Private COS · Incompressible Bytes)
 
-| Mode | Payload | Send Avg | Recv Avg | Upload Rate | Download Rate | Wire Ratio |
+| Profile | Payload | Send Avg | Recv Avg | Upload Rate | Download Rate | Wire Ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `1 KiB` | `355 ms` | `200 ms` | `2.8 KiB/s` | `5.0 KiB/s` | `3.38x` |
-| **`turbo`** | `32 KiB` | `409 ms` | `219 ms` | `78.3 KiB/s` | `146.4 KiB/s` | `1.54x` |
-| **`turbo`** | `256 KiB` | `569 ms` | `225 ms` | `450.1 KiB/s` | **`1.11 MiB/s`** | `1.50x` |
-| **`turbo`** | `1 MiB` | `556 ms` | `256 ms` | **`1.80 MiB/s`** | **`3.91 MiB/s`** | **`1.50x`** |
-| **`balanced`** | `32 KiB` | `721 ms` | `593 ms` | `44.4 KiB/s` | `54.0 KiB/s` | `1.54x` |
-| **`balanced`** | `256 KiB` | `939 ms` | `494 ms` | `272.5 KiB/s` | `517.7 KiB/s` | `1.50x` |
-| **`balanced`** | `1 MiB` | `861 ms` | `581 ms` | **`1.16 MiB/s`** | **`1.72 MiB/s`** | **`1.50x`** |
+| **`direct --no-encrypt`** | `1 KiB` | `205 ms` | `125 ms` | `4.9 KiB/s` | `8.0 KiB/s` | **`1.08x`** |
+| **`direct --no-encrypt`** | `256 KiB` | `414 ms` | `169 ms` | `618.0 KiB/s` | **`1.48 MiB/s`** | **`1.00x`** |
+| **`direct --no-encrypt`** | `1 MiB` | `491 ms` | `365 ms` | **`2.04 MiB/s`** | **`2.74 MiB/s`** | **`1.00x`** |
+| **`direct`** *(default)* | `256 KiB` | `391 ms` | `170 ms` | `655.0 KiB/s` | **`1.47 MiB/s`** | **`1.00x`** |
+| **`direct`** *(default)* | `1 MiB` | `572 ms` | `246 ms` | **`1.75 MiB/s`** | **`4.06 MiB/s`** | **`1.00x`** |
+| **`lite` (`2+0+1`)** | `1 MiB` | `512 ms` | `227 ms` | **`1.95 MiB/s`** | **`4.41 MiB/s`** | `1.50x` |
+| **`turbo` (`8+0+4`)** | `1 MiB` | `599 ms` | `280 ms` | `1.67 MiB/s` | `3.57 MiB/s` | `1.50x` |
+| **`balanced` (`8+0+4`)** | `1 MiB` | `853 ms` | `648 ms` | `1.17 MiB/s` | `1.54 MiB/s` | `1.50x` |
 
 ### 3. Bounded Bucket Object Count (Auto-Pruning by Default) & Micro-Benchmarks
 
@@ -75,11 +81,12 @@ Measured with `--release` on a **single private Tencent Cloud COS bucket (`ap-sh
 | Live Verification (Private COS `ap-shanghai`) | Measured Result | Notes |
 | --- | --- | --- |
 | **Anonymous public `GET .idex`** | **`HTTP 403 Forbidden`** | Private bucket blocks all public reads; SigV4 only |
-| **`U5SV1` single-pointer (4 commits)** | **`13 → 13 → 13 → 13` objects** | **Strict `O(1)` constant** (`12` shards + `1` `.idex`) |
-| **`SV5MP` 8-epoch ring (12 commits)** | **`13 → 109 → 109 → 109` objects** | **Strictly capped at `9 × 12 + 1 = 109`** from epoch #10 onward |
-| **Idle `.idex` poll (`304 Not Modified`)** | **P50 `48.4 ms` / P95 `58.2 ms`** | **`0 B`** response body — virtually zero idle egress cost |
-| **Local CPU Pipeline (Apple Silicon)** | `1 KiB`: `0.70 / 0.50 ms`; `1 MiB`: **`58.3 / 72.0 MB/s`** | `< 1 ms` local crypto overhead (`RS 8+4`: `48.5 / 67.6 MB/s`) |
-| **Live Mixed Traffic Proxy (COS `turbo`)** | `SOCKS5h` **`2.57 s`** / `HTTP CONNECT` **`2.93 s`** | Full 2-round S3 connect + HTTP reply; streaming hits `1.80 / 3.91 MiB/s` |
+| **`direct (1+0+0)` single / 8-ring** | **`2` objects** (`U5SV1`) / capped at **`10`** (`SV5MP`) | Strict `O(1)` minimal footprint |
+| **`lite (2+0+1)` 8-ring (12 commits)** | **`4 → 28 → 28 → 28` objects** | Strictly capped at `9 × 3 + 1 = 28` |
+| **`8+0+4` single / 8-ring (12 commits)** | **`13`** (`U5SV1`) / capped at **`109`** (`SV5MP`) | Strictly capped at `9 × 12 + 1 = 109` |
+| **Idle `.idex` poll (`304 Not Modified`)** | **P50 `50.1 ms` / P95 `58.1 ms`** | **`0 B`** response body — virtually zero idle egress cost |
+| **Local CPU Pipeline (Apple Silicon `1 MiB`)** | `direct plain`: **`227 / 1,410 MB/s`**; `direct u5sv1`: `52.7 / 66.0 MB/s` | Plaintext `1 KiB` takes just `0.05 / 0.03 ms` |
+| **Live Mixed Traffic Proxy (Private COS `direct`)** | Plain `SOCKS5h` **`2.00 s`** / `CONNECT` **`2.17 s`**; Enc `2.44 s` / `2.35 s` | 83% fewer S3 requests than `8+4 turbo`; streaming up to `2.04 / 4.06 MiB/s` |
 
 <details>
 <summary>Reproduce this benchmark on your own S3 / COS / R2 bucket</summary>
@@ -120,11 +127,15 @@ irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | ie
 # 1. Initialize Ed25519 + X25519 identities on both peers
 shardveil init
 
-# 2. Pair via a single public cloud bucket (also supports --provider r2 / aws / oss / b2)
+# 2. Pair via a single cloud bucket (defaults to --mode direct 1+0+0 + U5SV1 E2E encryption; add --no-encrypt on private buckets)
 shardveil channel add ops \
-  --provider cos --region ap-guangzhou --bucket your-cos-bucket \
+  --provider cos --region ap-shanghai --bucket your-private-cos-bucket \
   --access-key "$COS_AK" --secret-key "$COS_SK" \
-  --peer "shardveil-v1 <PEER_PUB>" --mode balanced --max-mb-per-min 32
+  --peer "shardveil-v1 <PEER_PUB>"
+# Optional tuning:
+#   --mode lite                           # Minimal sharding (2 real + 1 decoy)
+#   --real-shards 4 --decoy-shards 1      # Custom shard counts
+#   --no-encrypt                          # Plaintext mode (private-ACL buckets only)
 
 # 3. Covert Mixed Traffic Proxy (SOCKS5h Remote DNS + HTTP/HTTPS CONNECT on one port)
 shardveil proxy-server ops --block-private                      # Remote exit host
@@ -132,10 +143,11 @@ shardveil proxy-client ops --listen 127.0.0.1:10808             # Local mixed po
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h (zero DNS leak)
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS proxy
 
-# 4. Fixed-Target SSH Tunnel & Encrypted Messaging / File Drop
-shardveil tunnel-server ops --target 127.0.0.1:22 --mode turbo
-shardveil tunnel-client ops --listen 127.0.0.1:10022 --mode turbo
+# 4. Fixed-Target SSH Tunnel & Messaging / File Drop (override --mode / --real-shards per command)
+shardveil tunnel-server ops --target 127.0.0.1:22
+shardveil tunnel-client ops --listen 127.0.0.1:10022
 shardveil send ops "hello shardveil"
+shardveil send ops "stealth drop" --mode balanced               # One-off 8+4 covert sharding
 shardveil send ops --file ./secret.tar.gz && shardveil recv ops --out-dir ./received
 
 # (Optional multi-cloud extension) Attach bucket #2/#3 and switch to --mode resilient:

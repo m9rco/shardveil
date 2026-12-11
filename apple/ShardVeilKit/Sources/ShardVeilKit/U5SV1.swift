@@ -26,8 +26,10 @@ public struct PlainMessage: Equatable, Sendable {
 public enum U5SV1 {
     public static let magic = Data("U5SV1".utf8)
     public static let version: UInt8 = 0x01
+    public static let suitePlaintextNone: UInt8 = 0x00
     public static let suiteAes256GcmChaCha20Poly1305: UInt8 = 0x01
     public static let headerLen = 76
+    private static let plaintextMetaLen = 9 // kind (1B) + timestampMs (8B)
     private static let flagCompressed: UInt8 = 0x01
     private static let flagHasPsk: UInt8 = 0x02
     private static let compressMinBytes = 256
@@ -288,6 +290,111 @@ public enum U5SV1 {
 
         let body: Data
         if (innerFlags & flagCompressed) != 0 {
+            body = try rawDeflateDecompress(rawPayload)
+        } else {
+            body = rawPayload
+        }
+
+        return PlainMessage(
+            kind: kind,
+            epoch: epoch,
+            seq: seq,
+            timestampMs: timestampMs,
+            envelopeId: envelopeId,
+            senderEd25519Pub: senderEd,
+            body: body
+        )
+    }
+
+    /// Frame a plaintext payload WITHOUT encryption (`suite = 0x00`) for private-ACL cloud buckets.
+    public static func sealPlaintext(
+        sender: IdentityKeyPair,
+        epoch: UInt64,
+        seq: UInt64,
+        kind: MessageKind,
+        plaintext: Data,
+        envelopeId explicitId: Data? = nil
+    ) throws -> (envelope: Data, envelopeId: Data) {
+        let envelopeId: Data
+        if let explicitId {
+            guard explicitId.count == 16 else {
+                throw ShardVeilError.cryptoFailure("envelopeId must be 16 bytes")
+            }
+            envelopeId = explicitId
+        } else {
+            envelopeId = try randomBytes(16)
+        }
+
+        var outerFlags: UInt8 = 0
+        var payloadBytes = plaintext
+        if plaintext.count >= compressMinBytes,
+           let compressed = rawDeflateCompress(plaintext),
+           compressed.count < plaintext.count
+        {
+            outerFlags |= flagCompressed
+            payloadBytes = compressed
+        }
+
+        let timestampMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        let frameLen = UInt32(plaintextMetaLen + payloadBytes.count)
+
+        var out = Data(capacity: headerLen + plaintextMetaLen + payloadBytes.count)
+        out.append(magic)
+        out.append(version)
+        out.append(outerFlags)
+        out.append(suitePlaintextNone)
+        out.append(uint64BE(epoch))
+        out.append(uint64BE(seq))
+        out.append(envelopeId)
+        out.append(sender.publicIdentity.ed25519Pub)
+        out.append(uint32BE(frameLen))
+        out.append(kind.rawValue)
+        out.append(uint64BE(timestampMs))
+        out.append(payloadBytes)
+        return (out, envelopeId)
+    }
+
+    /// Open an unencrypted `U5SV1` plaintext frame (`suite = 0x00`).
+    /// Only invoked when the local channel explicitly opts into `EncryptionMode.none`.
+    public static func openPlaintext(
+        expectedSender: PublicIdentity,
+        envelope: Data
+    ) throws -> PlainMessage {
+        guard envelope.count >= headerLen + plaintextMetaLen else {
+            throw ShardVeilError.cryptoFailure("U5SV1 plaintext frame truncated")
+        }
+        let header = envelope.subdata(in: 0..<headerLen)
+        guard constantTimeEqual(header.subdata(in: 0..<5), magic) else {
+            throw ShardVeilError.cryptoFailure("invalid U5SV1 magic")
+        }
+        guard header[5] == version else {
+            throw ShardVeilError.cryptoFailure("unsupported U5SV1 version \(header[5])")
+        }
+        let outerFlags = header[6]
+        guard header[7] == suitePlaintextNone else {
+            throw ShardVeilError.cryptoFailure("expected plaintext suite 0x00, got \(header[7])")
+        }
+
+        let epoch = readUInt64BE(header, at: 8)
+        let seq = readUInt64BE(header, at: 16)
+        let envelopeId = header.subdata(in: 24..<40)
+        let senderEd = header.subdata(in: 40..<72)
+        guard constantTimeEqual(senderEd, expectedSender.ed25519Pub) else {
+            throw ShardVeilError.cryptoFailure("U5SV1 plaintext sender identity mismatch")
+        }
+        let frameLen = Int(readUInt32BE(header, at: 72))
+        let frame = envelope.subdata(in: headerLen..<envelope.count)
+        guard frame.count == frameLen, frame.count >= plaintextMetaLen else {
+            throw ShardVeilError.cryptoFailure("U5SV1 plaintext frame length mismatch")
+        }
+
+        guard let kind = MessageKind(rawValue: frame[0]) else {
+            throw ShardVeilError.cryptoFailure("unknown message kind \(frame[0])")
+        }
+        let timestampMs = readUInt64BE(frame, at: 1)
+        let rawPayload = frame.subdata(in: plaintextMetaLen..<frame.count)
+        let body: Data
+        if (outerFlags & flagCompressed) != 0 {
             body = try rawDeflateDecompress(rawPayload)
         } else {
             body = rawPayload

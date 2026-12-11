@@ -12,7 +12,7 @@
 //! - **Deterministic Single-Cloud Failover**: Losing ANY 1 of the 3 cloud providers loses at most
 //!   `4 = P` coded shards, guaranteeing **100% deterministic Reed-Solomon recovery** alongside mirrored `.idex`!
 
-use crate::idex::{IdexDocument, IdexMagic, decode_idex, peek_idex_magic};
+use crate::idex::{IdexDocument, IdexMagic, decode_idex_with_policy, peek_idex_magic};
 use crate::s3_client::{PutCondition, PutOutcomeStatus, S3Client};
 use crate::shard::{PlannedSlot, ShardRole, keyed_permutation};
 use anyhow::{Result, bail, ensure};
@@ -219,6 +219,25 @@ impl BucketRouter {
         channel_id: &str,
         if_none_match_primary: Option<&str>,
     ) -> Result<Option<FetchedIdex>> {
+        self.fetch_latest_idex_with_policy(
+            idex_key,
+            channel_root_key,
+            channel_id,
+            if_none_match_primary,
+            false,
+        )
+        .await
+    }
+
+    /// Fetch the highest `.idex` across primary and mirror buckets with explicit plaintext policy.
+    pub async fn fetch_latest_idex_with_policy(
+        &self,
+        idex_key: &str,
+        channel_root_key: &[u8; 32],
+        channel_id: &str,
+        if_none_match_primary: Option<&str>,
+        allow_plaintext: bool,
+    ) -> Result<Option<FetchedIdex>> {
         // Fast path for single bucket preserving 304 Not Modified optimization
         if self.targets.len() == 1 {
             let Some(obj) = self.targets[0]
@@ -229,7 +248,8 @@ impl BucketRouter {
                 return Ok(None);
             };
             let magic = peek_idex_magic(&obj.body)?;
-            let doc = decode_idex(&obj.body, channel_root_key, channel_id)?;
+            let doc =
+                decode_idex_with_policy(&obj.body, channel_root_key, channel_id, allow_plaintext)?;
             return Ok(Some(FetchedIdex {
                 bucket_index: 0,
                 bucket_name: self.targets[0].name.clone(),
@@ -253,7 +273,12 @@ impl BucketRouter {
                     reachable_mirrors += 1;
                     if let (Ok(magic), Ok(doc)) = (
                         peek_idex_magic(&obj.body),
-                        decode_idex(&obj.body, channel_root_key, channel_id),
+                        decode_idex_with_policy(
+                            &obj.body,
+                            channel_root_key,
+                            channel_id,
+                            allow_plaintext,
+                        ),
                     ) {
                         let is_newer = best
                             .as_ref()

@@ -15,6 +15,7 @@
 //! | `SV5MP` | `53 56 35 4D 50` | Multi-pointer sliding-window ring (current commit + up to 8 recent epochs for rapid catch-up) |
 //! | `U5S2C` | `55 35 53 32 43` | Forward-compatible extensible TLV pointer (supports unknown non-critical TLVs smoothly) |
 
+use crate::mode::EncryptionMode;
 use crate::shard::ShardGeometry;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rand_core::{OsRng, RngCore};
@@ -25,6 +26,8 @@ use subtle::ConstantTimeEq;
 pub const IDEX_OBJECT_SUFFIX: &str = ".idex";
 pub const IDEX_MAGIC_LEN: usize = 5;
 pub const IDEX_RING_WINDOW_MAX: usize = 8;
+/// Header flag bit indicating an unencrypted `.idex` JSON body (opt-in only for private-ACL buckets).
+pub const FLAG_IDEX_PLAINTEXT: u8 = 0x04;
 const IDX5A_DISGUISE_PREFIX_LEN: usize = 32;
 
 const IDEX_KEY_DOMAIN: &str = "shardveil-idex-aead-key-v1";
@@ -138,6 +141,9 @@ pub struct EpochCommit {
     pub geometry: ShardGeometry,
     pub codebook_id: [u8; 16],
     pub shard_root_hash: [u8; 32],
+    /// Payload & shard encryption mode (`u5sv1` by default for backward compatibility; `none` for opt-in private buckets).
+    #[serde(default)]
+    pub encryption: EncryptionMode,
 }
 
 /// Authenticated logical contents of a `.idex` atomic pointer object.
@@ -280,6 +286,20 @@ pub fn encode_idex(
     channel_root_key: &[u8; 32],
     channel_id: &str,
 ) -> Result<Vec<u8>> {
+    encode_idex_with_encryption(doc, channel_root_key, channel_id, EncryptionMode::U5sv1)
+}
+
+/// Encode a `.idex` document with selectable [`EncryptionMode`].
+///
+/// - `EncryptionMode::U5sv1`: AEAD-encrypted with ChaCha20-Poly1305 (default).
+/// - `EncryptionMode::None`: stores readable UTF-8 JSON right after the 24-byte 5-magic header
+///   with `FLAG_IDEX_PLAINTEXT` set (strictly rejected by encrypted channels).
+pub fn encode_idex_with_encryption(
+    doc: &IdexDocument,
+    channel_root_key: &[u8; 32],
+    channel_id: &str,
+    encryption: EncryptionMode,
+) -> Result<Vec<u8>> {
     doc.current.geometry.validate()?;
 
     let magic = doc.magic;
@@ -290,11 +310,16 @@ pub fn encode_idex(
         IdexMagic::Sv5mp => 0x03,
         IdexMagic::U5s2c => 0x04,
     };
-    let flags: u8 = (u8::from(magic.supports_history_ring()))
+    let mut flags: u8 = (u8::from(magic.supports_history_ring()))
         | (u8::from(magic.supports_tlv_extensions()) << 1);
+    if !encryption.is_encrypted() {
+        flags |= FLAG_IDEX_PLAINTEXT;
+    }
 
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    if encryption.is_encrypted() {
+        OsRng.fill_bytes(&mut nonce_bytes);
+    }
 
     // Optional benign disguise telemetry cover prefix for IDX5A.
     let disguise_prefix: Vec<u8> = if magic == IdexMagic::Idx5a {
@@ -330,14 +355,27 @@ pub fn encode_idex(
         IdexMagic::U5s2c => serde_json::to_vec(doc).context("serialize U5S2C .idex body")?,
     };
 
+    let wire_body_len = if encryption.is_encrypted() {
+        plaintext.len() + 16
+    } else {
+        plaintext.len()
+    };
+
     let mut header = Vec::with_capacity(5 + 1 + 1 + 1 + 12 + 4 + disguise_prefix.len());
     header.extend_from_slice(&magic.as_bytes());
     header.push(format_version);
     header.push(flags);
     header.push(disguise_prefix.len() as u8);
     header.extend_from_slice(&nonce_bytes);
-    header.extend_from_slice(&((plaintext.len() + 16) as u32).to_be_bytes());
+    header.extend_from_slice(&(wire_body_len as u32).to_be_bytes());
     header.extend_from_slice(&disguise_prefix);
+
+    if !encryption.is_encrypted() {
+        let mut out = Vec::with_capacity(header.len() + plaintext.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&plaintext);
+        return Ok(out);
+    }
 
     let mut aad = Vec::with_capacity(IDEX_AAD_PREFIX.len() + channel_id.len() + header.len());
     aad.extend_from_slice(IDEX_AAD_PREFIX);
@@ -364,59 +402,89 @@ pub fn encode_idex(
 }
 
 /// Smoothly decode & authenticate ANY of the 5 `.idex` magic header formats (`U5SV1`, `IDEX1`, `IDX5A`, `SV5MP`, `U5S2C`).
+///
+/// Strictly rejects plaintext `.idex` pointers (anti-downgrade default).
 pub fn decode_idex(
     raw: &[u8],
     channel_root_key: &[u8; 32],
     channel_id: &str,
 ) -> Result<IdexDocument> {
+    decode_idex_with_policy(raw, channel_root_key, channel_id, false)
+}
+
+/// Decode a `.idex` pointer with explicit plaintext acceptance policy.
+pub fn decode_idex_with_policy(
+    raw: &[u8],
+    channel_root_key: &[u8; 32],
+    channel_id: &str,
+    allow_plaintext: bool,
+) -> Result<IdexDocument> {
     ensure!(
-        raw.len() >= 24 + 16,
+        raw.len() >= 24,
         ".idex object too short ({} bytes)",
         raw.len()
     );
 
     let magic = IdexMagic::from_bytes(raw)?;
     let _format_version = raw[5];
-    let _flags = raw[6];
+    let flags = raw[6];
+    let is_plaintext = (flags & FLAG_IDEX_PLAINTEXT) != 0;
     let disguise_len = raw[7] as usize;
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes.copy_from_slice(&raw[8..20]);
-    let ct_len = u32::from_be_bytes(raw[20..24].try_into()?) as usize;
+    let body_len = u32::from_be_bytes(raw[20..24].try_into()?) as usize;
 
     let header_end = 24usize
         .checked_add(disguise_len)
         .context(".idex disguise prefix overflow")?;
     ensure!(
-        header_end + ct_len == raw.len(),
-        ".idex length mismatch (header_end={header_end}, ct_len={ct_len}, raw={})",
+        header_end + body_len == raw.len(),
+        ".idex length mismatch (header_end={header_end}, body_len={body_len}, raw={})",
         raw.len()
     );
 
     let header = &raw[..header_end];
-    let ct = &raw[header_end..];
+    let body = &raw[header_end..];
 
-    let mut aad = Vec::with_capacity(IDEX_AAD_PREFIX.len() + channel_id.len() + header.len());
-    aad.extend_from_slice(IDEX_AAD_PREFIX);
-    aad.extend_from_slice(channel_id.as_bytes());
-    aad.extend_from_slice(header);
+    let buf: Vec<u8> = if is_plaintext {
+        ensure!(
+            allow_plaintext,
+            "refusing unencrypted .idex pointer on an encrypted channel (pass --encryption none explicitly only on private buckets)"
+        );
+        body.to_vec()
+    } else {
+        ensure!(
+            body.len() >= 16,
+            ".idex AEAD ciphertext truncated ({} bytes)",
+            body.len()
+        );
+        let mut aad = Vec::with_capacity(IDEX_AAD_PREFIX.len() + channel_id.len() + header.len());
+        aad.extend_from_slice(IDEX_AAD_PREFIX);
+        aad.extend_from_slice(channel_id.as_bytes());
+        aad.extend_from_slice(header);
 
-    let key_bytes = derive_idex_key(channel_root_key, channel_id);
-    let key = LessSafeKey::new(
-        UnboundKey::new(&CHACHA20_POLY1305, &key_bytes).map_err(|_| anyhow!("idex AEAD key"))?,
-    );
+        let key_bytes = derive_idex_key(channel_root_key, channel_id);
+        let key = LessSafeKey::new(
+            UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+                .map_err(|_| anyhow!("idex AEAD key"))?,
+        );
 
-    let mut buf = ct.to_vec();
-    let pt_len = key
-        .open_in_place(
-            Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(&aad),
-            &mut buf,
-        )
-        .map_err(|_| {
-            anyhow!(".idex AEAD authentication failed (wrong key, channel, or tampered pointer)")
-        })?
-        .len();
-    buf.truncate(pt_len);
+        let mut ct_buf = body.to_vec();
+        let pt_len = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(&aad),
+                &mut ct_buf,
+            )
+            .map_err(|_| {
+                anyhow!(
+                    ".idex AEAD authentication failed (wrong key, channel, or tampered pointer)"
+                )
+            })?
+            .len();
+        ct_buf.truncate(pt_len);
+        ct_buf
+    };
 
     let doc: IdexDocument = match magic {
         IdexMagic::Idex1 => {
@@ -472,6 +540,7 @@ mod tests {
             geometry: ShardGeometry::default(),
             codebook_id: [0xCD; 16],
             shard_root_hash: [0xEE; 32],
+            encryption: EncryptionMode::U5sv1,
         }
     }
 
@@ -543,5 +612,25 @@ mod tests {
         });
         let raw = encode_idex(&doc, &root_key, "ch").unwrap();
         assert!(decode_idex(&raw, &root_key, "ch").is_err());
+    }
+
+    #[test]
+    fn plaintext_idex_roundtrip_and_strict_downgrade_rejection() {
+        let root_key = [0xBB; 32];
+        let mut commit = sample_commit(1);
+        commit.encryption = EncryptionMode::None;
+        let doc = IdexDocument::genesis(IdexMagic::Sv5mp, commit);
+        let raw =
+            encode_idex_with_encryption(&doc, &root_key, "priv", EncryptionMode::None).unwrap();
+        // Plaintext JSON is human-readable right after the 24-byte header
+        let body_str = std::str::from_utf8(&raw[24..]).unwrap();
+        assert!(body_str.contains("\"encryption\":\"none\""));
+
+        // Strict encrypted reader MUST reject plaintext .idex
+        assert!(decode_idex(&raw, &root_key, "priv").is_err());
+        // Explicit private-bucket plaintext reader decodes cleanly
+        let decoded = decode_idex_with_policy(&raw, &root_key, "priv", true).unwrap();
+        assert_eq!(decoded.current.encryption, EncryptionMode::None);
+        assert_eq!(decoded.current.epoch, 1);
     }
 }

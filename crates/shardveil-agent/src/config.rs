@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{IdentityKeyPair, PublicIdentity};
 use shardveil_core::idex::IdexMagic;
-use shardveil_core::mode::{CloudProvider, OperationMode};
+use shardveil_core::mode::{CloudProvider, EncryptionMode, OperationMode};
 use shardveil_core::pacing::{DynamicRateConfig, PacingConfig, PacingProfile};
 use shardveil_core::routing::{BucketRouter, BucketTarget, RoutingPolicy};
 use shardveil_core::s3_client::{S3Client, S3Config};
@@ -64,6 +64,8 @@ pub struct ChannelProfile {
     pub codebook_path: Option<String>,
     #[serde(default)]
     pub mode: OperationMode,
+    #[serde(default)]
+    pub encryption: EncryptionMode,
     #[serde(default = "default_real")]
     pub real_shards: u16,
     #[serde(default)]
@@ -97,19 +99,19 @@ fn default_weight() -> u32 {
     1
 }
 fn default_real() -> u16 {
-    8
+    1
 }
 fn default_decoy() -> u16 {
-    4
+    0
 }
 fn default_stripe() -> usize {
-    64
+    16
 }
 fn default_quantum() -> usize {
-    4096
+    0
 }
 fn default_pacing() -> PacingProfile {
-    PacingProfile::Balanced
+    PacingProfile::Performance
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -242,14 +244,24 @@ pub fn save_cursor(channel_name: &str, cursor: ChannelCursor) -> Result<()> {
     write_secret_json(&path, &file)
 }
 
+/// Runtime overrides applied when opening a saved `ChannelProfile`.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelOpenOverrides {
+    pub namespace: Option<String>,
+    pub magic: Option<IdexMagic>,
+    pub pacing: Option<PacingConfig>,
+    pub mode: Option<OperationMode>,
+    pub encryption: Option<EncryptionMode>,
+    pub real_shards: Option<u16>,
+    pub rs_parity_shards: Option<u16>,
+    pub decoy_shards: Option<u16>,
+}
+
 /// Construct a live single- or multi-bucket `ShardVeilChannel` from a saved `ChannelProfile`.
 pub fn open_channel_from_profile(
     profile: &ChannelProfile,
     local: IdentityKeyPair,
-    namespace_override: Option<String>,
-    magic_override: Option<IdexMagic>,
-    pacing_override: Option<PacingConfig>,
-    mode_override: Option<OperationMode>,
+    overrides: ChannelOpenOverrides,
 ) -> Result<ShardVeilChannel> {
     let peer = PublicIdentity::from_line(&profile.peer_identity)?;
     peer.verify_fingerprint(&profile.peer_pin)?;
@@ -272,7 +284,7 @@ pub fn open_channel_from_profile(
         _ => Arc::new(Codebook::builtin()),
     };
 
-    let effective_mode = mode_override.unwrap_or(profile.mode);
+    let effective_mode = overrides.mode.unwrap_or(profile.mode);
     let mode_bundle = effective_mode.resolve();
     let mut rate_cfg: DynamicRateConfig = mode_bundle.rate;
     if let Some(max_rps) = profile.max_rps {
@@ -333,11 +345,14 @@ pub fn open_channel_from_profile(
 
     let router = BucketRouter::new(targets, profile.routing_policy)?;
 
-    let ns = namespace_override.unwrap_or_else(|| profile.namespace.clone());
+    let ns = overrides
+        .namespace
+        .unwrap_or_else(|| profile.namespace.clone());
     let mut opts = ChannelOptions::new(&profile.channel_id, ns);
     opts.psk = psk;
     opts.codebook = codebook;
-    opts.geometry = if mode_override.is_some() {
+    opts.encryption = overrides.encryption.unwrap_or(profile.encryption);
+    let mut geom = if overrides.mode.is_some() {
         mode_bundle.geometry
     } else {
         ShardGeometry {
@@ -348,9 +363,19 @@ pub fn open_channel_from_profile(
             min_shard_quantum: profile.min_shard_quantum,
         }
     };
-    opts.idex_magic = magic_override.or(profile.idex_magic);
-    opts.pacing = pacing_override.unwrap_or_else(|| {
-        if mode_override.is_some() {
+    if let Some(r) = overrides.real_shards {
+        geom.real_shards = r;
+    }
+    if let Some(p) = overrides.rs_parity_shards {
+        geom.rs_parity_shards = p;
+    }
+    if let Some(d) = overrides.decoy_shards {
+        geom.decoy_shards = d;
+    }
+    opts.geometry = geom;
+    opts.idex_magic = overrides.magic.or(profile.idex_magic);
+    opts.pacing = overrides.pacing.unwrap_or_else(|| {
+        if overrides.mode.is_some() {
             mode_bundle.pacing
         } else {
             profile.pacing.into_config()

@@ -60,6 +60,10 @@ public struct SavedChannel: Codable, Identifiable, Equatable, Hashable, Sendable
     public var channelId: String
     public var namespace: String
     public var mode: OperationMode
+    public var encryption: EncryptionMode = .u5sv1
+    public var customRealShards: UInt16? = nil
+    public var customRsParityShards: UInt16? = nil
+    public var customDecoyShards: UInt16? = nil
     public var routingPolicy: RoutingPolicy
     public var preferredMagic: IdexMagic?
     public var maxBytesPerMinuteMB: Int
@@ -70,6 +74,71 @@ public struct SavedChannel: Codable, Identifiable, Equatable, Hashable, Sendable
     public var psk: String
     public var lastEpoch: UInt64
     public var lastEtag: String?
+
+    public init(
+        id: UUID = UUID(),
+        displayName: String,
+        channelId: String,
+        namespace: String,
+        mode: OperationMode,
+        encryption: EncryptionMode = .u5sv1,
+        customRealShards: UInt16? = nil,
+        customRsParityShards: UInt16? = nil,
+        customDecoyShards: UInt16? = nil,
+        routingPolicy: RoutingPolicy,
+        preferredMagic: IdexMagic?,
+        maxBytesPerMinuteMB: Int,
+        primaryBucket: SavedBucketProfile,
+        extraBuckets: [SavedBucketProfile],
+        peerPublicLine: String,
+        peerPin: String,
+        psk: String,
+        lastEpoch: UInt64,
+        lastEtag: String?
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.channelId = channelId
+        self.namespace = namespace
+        self.mode = mode
+        self.encryption = encryption
+        self.customRealShards = customRealShards
+        self.customRsParityShards = customRsParityShards
+        self.customDecoyShards = customDecoyShards
+        self.routingPolicy = routingPolicy
+        self.preferredMagic = preferredMagic
+        self.maxBytesPerMinuteMB = maxBytesPerMinuteMB
+        self.primaryBucket = primaryBucket
+        self.extraBuckets = extraBuckets
+        self.peerPublicLine = peerPublicLine
+        self.peerPin = peerPin
+        self.psk = psk
+        self.lastEpoch = lastEpoch
+        self.lastEtag = lastEtag
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.displayName = try c.decode(String.self, forKey: .displayName)
+        self.channelId = try c.decode(String.self, forKey: .channelId)
+        self.namespace = try c.decode(String.self, forKey: .namespace)
+        self.mode = try c.decode(OperationMode.self, forKey: .mode)
+        self.encryption = try c.decodeIfPresent(EncryptionMode.self, forKey: .encryption) ?? .u5sv1
+        self.customRealShards = try c.decodeIfPresent(UInt16.self, forKey: .customRealShards)
+        self.customRsParityShards = try c.decodeIfPresent(UInt16.self, forKey: .customRsParityShards)
+        self.customDecoyShards = try c.decodeIfPresent(UInt16.self, forKey: .customDecoyShards)
+        self.routingPolicy = try c.decode(RoutingPolicy.self, forKey: .routingPolicy)
+        self.preferredMagic = try c.decodeIfPresent(IdexMagic.self, forKey: .preferredMagic)
+        self.maxBytesPerMinuteMB = try c.decode(Int.self, forKey: .maxBytesPerMinuteMB)
+        self.primaryBucket = try c.decode(SavedBucketProfile.self, forKey: .primaryBucket)
+        self.extraBuckets = try c.decode([SavedBucketProfile].self, forKey: .extraBuckets)
+        self.peerPublicLine = try c.decode(String.self, forKey: .peerPublicLine)
+        self.peerPin = try c.decode(String.self, forKey: .peerPin)
+        self.psk = try c.decode(String.self, forKey: .psk)
+        self.lastEpoch = try c.decode(UInt64.self, forKey: .lastEpoch)
+        self.lastEtag = try c.decodeIfPresent(String.self, forKey: .lastEtag)
+    }
 
     public var totalBucketCount: Int { 1 + extraBuckets.count }
 
@@ -209,14 +278,18 @@ final class AppStore: ObservableObject {
 
         let router = try BucketRouter(targets: targets, policy: saved.routingPolicy)
         let pskData = saved.psk.isEmpty ? nil : Data(saved.psk.utf8)
-        let opts = ChannelOptions(
+        var opts = ChannelOptions(
             channelId: saved.channelId,
             namespace: saved.namespace,
             psk: pskData,
             mode: saved.mode,
+            encryption: saved.encryption,
             codebook: .builtin,
             idexMagic: saved.preferredMagic
         )
+        if let real = saved.customRealShards { opts.geometry.real_shards = real }
+        if let rs = saved.customRsParityShards { opts.geometry.rs_parity_shards = rs }
+        if let decoy = saved.customDecoyShards { opts.geometry.decoy_shards = decoy }
         let handle = try ShardVeilChannel(router: router, local: identity, peer: peer, options: opts)
         liveClients[saved.id] = handle
         return handle

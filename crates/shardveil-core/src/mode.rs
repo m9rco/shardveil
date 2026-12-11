@@ -9,27 +9,65 @@ use crate::shard::ShardGeometry;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// High-level operating mode selecting the security/stealth vs performance/cost trade-off.
+/// Payload & `.idex` encryption mode.
+///
+/// - `U5sv1` (default): full E2E double-layer AEAD + AONT + codebook byte mixing + AEAD `.idex`.
+/// - `None`: opt-in plaintext mode for private-ACL cloud buckets (already protected by TLS + SigV4 IAM);
+///   skips double-AEAD, AONT, codebook byte mixing, and `.idex` AEAD while keeping BLAKE3 integrity,
+///   anti-rollback `.idex`, and optional sharding / Reed-Solomon redundancy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    #[default]
+    U5sv1,
+    None,
+}
+
+impl EncryptionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::U5sv1 => "u5sv1",
+            Self::None => "none",
+        }
+    }
+
+    pub const fn is_encrypted(self) -> bool {
+        matches!(self, Self::U5sv1)
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "u5sv1" | "e2e" | "encrypted" | "encrypt" | "full" | "default" => Ok(Self::U5sv1),
+            "none" | "plain" | "plaintext" | "off" | "disabled" | "raw" => Ok(Self::None),
+            other => bail!("unknown encryption mode '{other}'; expected one of: u5sv1, none"),
+        }
+    }
+}
+
+/// High-level operating mode selecting sharding geometry and security/stealth vs performance/cost trade-offs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OperationMode {
-    /// Maximum stealth & traffic-analysis resistance:
-    /// `8 real + 4 decoy`, 16 KiB uniform padding, low concurrency (2), high jitter,
-    /// full decoy cover reads, and conservative AIMD rate + cost caps.
-    Ghost,
-    /// Default balanced mode:
-    /// `8 real + 4 decoy`, 4 KiB padding, moderate concurrency (4), balanced jitter,
-    /// full decoy cover reads, and adaptive AIMD rate control.
+    /// Default zero-sharding direct mode (`1 real + 0 decoy = 1 object + .idex`):
+    /// lowest latency, ~1.0x wire ratio, minimum S3 requests & bucket objects (`<= 2` / `<= 10`).
+    /// Full E2E `U5SV1` encrypted by default; pair with `--no-encrypt` on private buckets for zero crypto cost.
     #[default]
+    Direct,
+    /// Lightweight minimal-sharding mode (`2 real + 1 decoy = 3 shards + .idex`):
+    /// activates AONT partial-capture protection and decoy camouflage at 1/4 the HTTP requests of `8+4`.
+    Lite,
+    /// Low-latency sharded covert mode (`8 real + 4 decoy`):
+    /// minimal 256 B quantum, skips decoy GETs (-33% egress), higher concurrency (6), minimal jitter.
+    Turbo,
+    /// Classic balanced covert sharding (`8 real + 4 decoy`):
+    /// 4 KiB padding, moderate concurrency (4), balanced jitter, full decoy cover reads.
     Balanced,
-    /// Multi-cloud high-availability mode:
-    /// `8 real + 4 RS parity + 4 decoy` (16 shards), 4 KiB padding, full decoy cover reads,
+    /// Multi-cloud high-availability mode (`8 real + 4 RS parity + 4 decoy = 16 shards`):
     /// survives complete loss of an entire cloud bucket in a 3-cloud setup.
     Resilient,
-    /// Low-latency & cost-saving mode (best for interactive tunnels & paid egress clouds):
-    /// `8 real + 4 decoy`, minimal 256 B quantum (>90% less padding overhead on small frames),
-    /// skips decoy GETs (-33% egress), higher concurrency (6), minimal jitter, high-ceiling AIMD.
-    Turbo,
+    /// Maximum stealth & traffic-analysis resistance (`8 real + 4 decoy`):
+    /// 16 KiB uniform padding, low concurrency (2), high jitter, full decoy cover reads, conservative caps.
+    Ghost,
 }
 
 /// Complete resolved bundle derived from an [`OperationMode`].
@@ -43,36 +81,76 @@ pub struct ModeBundle {
 }
 
 impl OperationMode {
-    pub const ALL: [OperationMode; 4] = [
-        OperationMode::Ghost,
+    pub const ALL: [OperationMode; 6] = [
+        OperationMode::Direct,
+        OperationMode::Lite,
+        OperationMode::Turbo,
         OperationMode::Balanced,
         OperationMode::Resilient,
-        OperationMode::Turbo,
+        OperationMode::Ghost,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Ghost => "ghost",
+            Self::Direct => "direct",
+            Self::Lite => "lite",
+            Self::Turbo => "turbo",
             Self::Balanced => "balanced",
             Self::Resilient => "resilient",
-            Self::Turbo => "turbo",
+            Self::Ghost => "ghost",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "ghost" | "stealth" | "max-security" => Ok(Self::Ghost),
-            "balanced" | "default" => Ok(Self::Balanced),
-            "resilient" | "ha" | "multicloud" | "rs" => Ok(Self::Resilient),
+            "direct" | "default" | "single" | "none" | "no-shard" | "noshard" => Ok(Self::Direct),
+            "lite" | "light" | "mini" | "small" => Ok(Self::Lite),
             "turbo" | "fast" | "performance" | "perf" | "economy" => Ok(Self::Turbo),
+            "balanced" | "covert" | "standard" => Ok(Self::Balanced),
+            "resilient" | "ha" | "multicloud" | "rs" => Ok(Self::Resilient),
+            "ghost" | "stealth" | "max-security" => Ok(Self::Ghost),
             other => {
-                bail!("unknown mode '{other}'; expected one of: ghost, balanced, resilient, turbo")
+                bail!(
+                    "unknown mode '{other}'; expected one of: direct, lite, turbo, balanced, resilient, ghost"
+                )
             }
         }
     }
 
     pub fn resolve(self) -> ModeBundle {
         match self {
+            Self::Direct => ModeBundle {
+                mode: self,
+                geometry: ShardGeometry::direct(),
+                pacing_profile: PacingProfile::Performance,
+                pacing: PacingProfile::Performance.into_config(),
+                rate: DynamicRateConfig {
+                    enabled: true,
+                    initial_rps: 48.0,
+                    min_rps: 4.0,
+                    max_rps: 96.0,
+                    aimd_add_rps: 2.0,
+                    aimd_decrease_factor: 0.5,
+                    rtt_high_watermark_ms: 600,
+                    max_bytes_per_minute: Some(128 * 1024 * 1024), // 128 MiB/min guard
+                },
+            },
+            Self::Lite => ModeBundle {
+                mode: self,
+                geometry: ShardGeometry::lite(),
+                pacing_profile: PacingProfile::Performance,
+                pacing: PacingProfile::Performance.into_config(),
+                rate: DynamicRateConfig {
+                    enabled: true,
+                    initial_rps: 48.0,
+                    min_rps: 4.0,
+                    max_rps: 96.0,
+                    aimd_add_rps: 2.0,
+                    aimd_decrease_factor: 0.5,
+                    rtt_high_watermark_ms: 600,
+                    max_bytes_per_minute: Some(128 * 1024 * 1024), // 128 MiB/min guard
+                },
+            },
             Self::Ghost => ModeBundle {
                 mode: self,
                 geometry: ShardGeometry {
@@ -242,19 +320,36 @@ mod tests {
 
     #[test]
     fn modes_reflect_clear_security_vs_performance_tradeoffs() {
+        let direct = OperationMode::Direct.resolve();
+        let lite = OperationMode::Lite.resolve();
         let ghost = OperationMode::Ghost.resolve();
         let balanced = OperationMode::Balanced.resolve();
         let resilient = OperationMode::Resilient.resolve();
         let turbo = OperationMode::Turbo.resolve();
 
+        assert_eq!(OperationMode::default(), OperationMode::Direct);
+        assert_eq!(direct.geometry.real_shards, 1);
+        assert_eq!(direct.geometry.decoy_shards, 0);
+        assert_eq!(direct.geometry.shard_count(), 1);
+        assert_eq!(direct.geometry.total_objects_n(), 2);
+        assert_eq!(lite.geometry.real_shards, 2);
+        assert_eq!(lite.geometry.decoy_shards, 1);
+        assert_eq!(lite.geometry.shard_count(), 3);
         assert!(ghost.geometry.min_shard_quantum > balanced.geometry.min_shard_quantum);
         assert!(balanced.geometry.min_shard_quantum > turbo.geometry.min_shard_quantum);
+        assert!(turbo.geometry.min_shard_quantum > direct.geometry.min_shard_quantum);
         assert!(ghost.pacing.fetch_decoys);
         assert!(!turbo.pacing.fetch_decoys);
         assert_eq!(resilient.geometry.rs_parity_shards, 4);
         assert_eq!(resilient.geometry.shard_count(), 16);
         assert!(ghost.rate.initial_rps < balanced.rate.initial_rps);
         assert!(balanced.rate.initial_rps < turbo.rate.initial_rps);
+        assert_eq!(EncryptionMode::default(), EncryptionMode::U5sv1);
+        assert_eq!(EncryptionMode::parse("none").unwrap(), EncryptionMode::None);
+        assert_eq!(
+            EncryptionMode::parse("u5sv1").unwrap(),
+            EncryptionMode::U5sv1
+        );
     }
 
     #[test]

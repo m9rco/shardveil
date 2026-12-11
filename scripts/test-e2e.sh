@@ -77,6 +77,8 @@ test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil-s3"
 test -s "$INST_HOME/.zfunc/_shardveil-s3"
 test -s "$INST_HOME/.config/fish/completions/shardveil-s3.fish"
 MODES_OUT="$("$INST_PREFIX/bin/shardveil" modes)"
+echo "$MODES_OUT" | grep -q "direct (default)"
+echo "$MODES_OUT" | grep -q "lite"
 echo "$MODES_OUT" | grep -q "resilient"
 echo "    [OK] Default agent install + optional --role both + bash/zsh/fish/powershell completions verified!"
 
@@ -118,6 +120,7 @@ SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add ops \
   --peer "$BOB_PUB" \
   --pin "$BOB_PIN" \
   --psk "e2e-hybrid-psk-2026" \
+  --mode balanced \
   --pacing performance >/dev/null
 
 PAIR_URI="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel uri ops)"
@@ -126,6 +129,7 @@ SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add ops \
   --access-key "$S3_AK" \
   --secret-key "$S3_SK" \
   --namespace "edge/v2" \
+  --mode balanced \
   --pacing balanced >/dev/null
 
 echo "==> [3/8] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
@@ -148,7 +152,46 @@ INSP="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" inspect ops)"
 echo "$INSP" | grep -q "5-Byte Magic    : U5S2C"
 echo "$INSP" | grep -q "8 real + 0 rs + 4 decoy = 12 (N-1), N=13"
 
-echo "==> [4/8] Testing encrypted file drop with BLAKE3 verification..."
+echo "==> [4/8] Testing default zero-sharding (direct 1+0+0), minimal sharding (lite 2+0+1), private plaintext (--no-encrypt) & file drop..."
+SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add fastpriv \
+  --endpoint "$S3_ENDPOINT" --bucket "$S3_BUCKET" \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --namespace "priv/direct" --peer "$BOB_PUB" --pin "$BOB_PIN" >/dev/null
+SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add fastpriv \
+  --endpoint "$S3_ENDPOINT" --bucket "$S3_BUCKET" \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --namespace "priv/direct" --peer "$ALICE_PUB" --pin "$ALICE_PIN" >/dev/null
+
+# Default channel is direct (1+0+0, encrypted U5SV1)
+DIRECT_REC="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send fastpriv "hello-direct-1-shard" --json)"
+echo "$DIRECT_REC" | grep -q '"total_shards_sent":1'
+echo "$DIRECT_REC" | grep -q '"encryption":"u5sv1"'
+# Dynamically override to lite (2+0+1) on the same channel!
+LITE_REC="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send fastpriv "hello-lite-2-plus-1" --mode lite --json)"
+echo "$LITE_REC" | grep -q '"total_shards_sent":3'
+echo "$LITE_REC" | grep -q '"real_shards":2'
+echo "$LITE_REC" | grep -q '"decoy_shards":1'
+FAST_RECV="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv fastpriv --json)"
+echo "$FAST_RECV" | grep -q '"body":"hello-direct-1-shard"'
+echo "$FAST_RECV" | grep -q '"body":"hello-lite-2-plus-1"'
+
+# Private-bucket plaintext channel (--no-encrypt)
+SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add rawpriv \
+  --endpoint "$S3_ENDPOINT" --bucket "$S3_BUCKET" \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --namespace "priv/raw" --peer "$BOB_PUB" --pin "$BOB_PIN" --no-encrypt >/dev/null
+SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add rawpriv \
+  --endpoint "$S3_ENDPOINT" --bucket "$S3_BUCKET" \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --namespace "priv/raw" --peer "$ALICE_PUB" --pin "$ALICE_PIN" --no-encrypt >/dev/null
+RAW_REC="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send rawpriv "hello-private-plaintext" --json)"
+echo "$RAW_REC" | grep -q '"total_shards_sent":1'
+echo "$RAW_REC" | grep -q '"encryption":"none"'
+RAW_RECV="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv rawpriv --json)"
+echo "$RAW_RECV" | grep -q '"body":"hello-private-plaintext"'
+echo "$RAW_RECV" | grep -q '"encryption":"none"'
+echo "    [OK] Default direct (1+0+0), dynamic lite (2+0+1), and private --no-encrypt verified!"
+
 dd if=/dev/urandom of="$TMP_DIR/sample.bin" bs=1024 count=24 2>/dev/null
 ORIG_HASH="$(hash_file "$TMP_DIR/sample.bin")"
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops --file "$TMP_DIR/sample.bin" >/dev/null
