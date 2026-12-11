@@ -29,6 +29,8 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShardVeilApp
+        excludes:
+          - Info-macOS.plist
     dependencies:
       - package: ShardVeilKit
         product: ShardVeilKit
@@ -65,6 +67,8 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShardVeilApp
+        excludes:
+          - Info-iOS.plist
     dependencies:
       - package: ShardVeilKit
         product: ShardVeilKit

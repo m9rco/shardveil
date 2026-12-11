@@ -120,15 +120,16 @@ case "$CMD" in
       exit 1
     fi
     ensure_xcodegen
+    rm -rf "$DERIVED_DATA/Build/Products/Release-iphoneos/ShardVeil.app"
     xcodebuild \
       -project "$APPLE_DIR/ShardVeil.xcodeproj" \
       -scheme ShardVeil-iOS \
-      -configuration Debug \
+      -configuration Release \
       -destination "id=${UDID}" \
       -derivedDataPath "$DERIVED_DATA" \
       -allowProvisioningUpdates \
       build
-    xcrun devicectl device install app --device "$UDID" "$DERIVED_DATA/Build/Products/Debug-iphoneos/ShardVeil.app"
+    xcrun devicectl device install app --device "$UDID" "$DERIVED_DATA/Build/Products/Release-iphoneos/ShardVeil.app"
     ;;
 
   *)
