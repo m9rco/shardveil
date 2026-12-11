@@ -114,17 +114,28 @@ else
   warn "R2 bucket creation output: $CREATE_OUT"
 fi
 
-# Render gitignored deploy config so custom S3_BUCKET / WORKER_NAME / CHANNEL_ID never dirty wrangler.toml
+# Render gitignored deploy config so custom S3_BUCKET / WORKER_NAME / CHANNEL_ID / CUSTOM_DOMAIN never dirty wrangler.toml
+CUSTOM_DOMAIN_HOST="${CUSTOM_DOMAIN:-}"
+CUSTOM_DOMAIN_HOST="${CUSTOM_DOMAIN_HOST#https://}"
+CUSTOM_DOMAIN_HOST="${CUSTOM_DOMAIN_HOST#http://}"
+CUSTOM_DOMAIN_HOST="${CUSTOM_DOMAIN_HOST%%/*}"
+
 node -e '
 const fs = require("fs");
-const [src, dst, workerName, bucket, channelId] = process.argv.slice(1);
+const [src, dst, workerName, bucket, channelId, customHost] = process.argv.slice(1);
 let toml = fs.readFileSync(src, "utf8");
 toml = toml.replace(/^name\s*=\s*"[^"]*"/m, `name = ${JSON.stringify(workerName)}`);
 toml = toml.replace(/^bucket_name\s*=\s*"[^"]*"/m, `bucket_name = ${JSON.stringify(bucket)}`);
 toml = toml.replace(/^S3_BUCKET\s*=\s*"[^"]*"/m, `S3_BUCKET = ${JSON.stringify(bucket)}`);
 toml = toml.replace(/^CHANNEL_ID\s*=\s*"[^"]*"/m, `CHANNEL_ID = ${JSON.stringify(channelId)}`);
+if (customHost) {
+  toml = toml.replace(
+    /^compatibility_date\s*=\s*.*\n/m,
+    `$&workers_dev = true\nroutes = [{ pattern = ${JSON.stringify(customHost)}, custom_domain = true }]\n`,
+  );
+}
 fs.writeFileSync(dst, toml, { mode: 0o600 });
-' "$SCRIPT_DIR/wrangler.toml" "$DEPLOY_TOML" "$WORKER_NAME" "$S3_BUCKET" "$CHANNEL_ID"
+' "$SCRIPT_DIR/wrangler.toml" "$DEPLOY_TOML" "$WORKER_NAME" "$S3_BUCKET" "$CHANNEL_ID" "$CUSTOM_DOMAIN_HOST"
 
 log "Deploying Worker '${WORKER_NAME}' bound to R2 bucket '${S3_BUCKET}'..."
 if ! DEPLOY_OUT="$(npx wrangler deploy -c "$DEPLOY_TOML" 2>&1)"; then

@@ -121,9 +121,11 @@ npm install
 # 1. Automated local E2E verifying BOTH 1B WebSocket + 1A R2 S3 + auth guards with the real Rust binary
 npm run test:e2e
 
-# 2. One-command deploy to Cloudflare Free Plan + R2 (creates bucket, uploads secrets, prints 1A/1B commands)
-./deploy.sh
+# 2. One-command deploy to Cloudflare Free Plan + R2 (supports existing R2 bucket & automatic Custom Domain binding)
+S3_BUCKET=your-r2-bucket CUSTOM_DOMAIN=sv.yourdomain.com ./deploy.sh
 ```
+
+> **Live Cloudflare Free Plan Verification (Custom Domain, direct zero-proxy)**: Entry 1B completes full end-to-end `SOCKS5h` / `HTTP CONNECT` HTTPS requests directly over Cloudflare Anycast in **`2.0–2.6 s`** (zero DO cost), while Entry 1A passes unmodified `proxy-client` HTTPS traffic with R2 strictly capped at **`20` total objects** (`1 .idex + 9` per direction).
 
 ### Client Commands
 

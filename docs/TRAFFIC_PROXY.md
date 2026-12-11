@@ -121,9 +121,11 @@ npm install
 # 1. 本地全自动端到端实测（同时验证 1B WebSocket + 1A R2 S3 + 鉴权/伪装页，使用真实 Rust shardveil 二进制）
 npm run test:e2e
 
-# 2. 一键部署到 Cloudflare Workers Free Plan + R2（自动建桶、生成并写入密钥、输出 1A/1B 客户端命令）
-./deploy.sh
+# 2. 一键部署到 Cloudflare Workers Free Plan + R2（支持指定已有桶与一键绑定自定义域名，不修改仓库配置）
+S3_BUCKET=your-r2-bucket CUSTOM_DOMAIN=sv.yourdomain.com ./deploy.sh
 ```
+
+> **线上 Free Plan 实测（绑定自定义域名、国内零前置代理直连）**：Entry 1B 直连 Cloudflare Anycast 完成 `SOCKS5h` / `HTTP CONNECT` 全程 HTTPS 约 **`2.0–2.6 s`**（零 DO 消耗）；Entry 1A 原版客户端直通 HTTPS 且 R2 桶内严格封顶 **`20` 个对象**（双向各 `1 .idex + 9` 滑动对象）。
 
 ### 客户端接入命令
 

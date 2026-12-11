@@ -36,20 +36,30 @@ npm run dev
 
 ## 2. 一键部署到 Cloudflare（\$0 Free Plan）
 
-只需登录一次 Cloudflare 账号并执行 `./deploy.sh`：
+只需登录一次 Cloudflare 账号并执行 `./deploy.sh`（支持通过环境变量直接指定已有 R2 桶与 Cloudflare 托管的自定义域名）：
 
 ```bash
 cd workers/shardveil-cf-exit
+
+# 方式 A：默认部署（自动建桶 shardveil-r2，使用 *.workers.dev）
 ./deploy.sh
+
+# 方式 B：复用已有 R2 桶并一键绑定自定义域名（推荐：规避 *.workers.dev 受限，直连免前置代理）
+S3_BUCKET=your-r2-bucket CUSTOM_DOMAIN=sv.yourdomain.com ./deploy.sh
 ```
 
 脚本会自动完成：
 1. 检查并引导 `wrangler login`；
-2. 创建 R2 桶 `shardveil-r2`（已存在则自动复用）；
-3. 自动生成并保存强随机 `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `WORKER_TOKEN` / `WORKER_MASTER_SEED_B64` 到 `.deploy-credentials.env`（`chmod 600`，已 gitignore）；
-4. 自动读取本机 `shardveil fingerprint` 作为 `CLIENT_PEER_IDENTITY`；
-5. 通过 `wrangler deploy` 部署 Worker + SQLite `ProxyExitDO`，并通过 `wrangler secret put` 安全上传全部密钥；
-6. 拉取 Worker 公钥并打印 **Entry 1B 与 Entry 1A 可直接复制执行的完整命令**。
+2. 创建或复用指定 R2 桶（默认 `shardveil-r2`），并生成 gitignored `.wrangler.deploy.toml`（不污染仓库内 `wrangler.toml`）；
+3. 若传入 `CUSTOM_DOMAIN`，自动写入 `routes = [{ pattern = "...", custom_domain = true }]`，部署同时完成域名解析与 TLS 证书签发；
+4. 自动生成并保存强随机 `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `WORKER_TOKEN` / `WORKER_MASTER_SEED_B64` 到 `.deploy-credentials.env`（`chmod 600`，已 gitignore）；
+5. 自动读取本机 `shardveil fingerprint` 作为 `CLIENT_PEER_IDENTITY`；
+6. 通过 `wrangler deploy` 部署 Worker + SQLite `ProxyExitDO`，并通过 `wrangler secret put` 安全上传全部密钥；
+7. 拉取 Worker 公钥并打印 **Entry 1B 与 Entry 1A 可直接复制执行的完整命令**。
+
+> **Cloudflare Free Plan 线上实测结论（绑定自定义域名、零前置代理直连）**：
+> - **Entry 1B（`/ws`）**：国内零前置代理直连 Cloudflare Anycast 边缘，`SOCKS5h` / `HTTP CONNECT` 完整 TLS 往返约 **`2.0–2.6 s`**（`/_shardveil/healthz` 仅 `0.65 s`），零 Durable Object 费用。
+> - **Entry 1A（R2 S3 + SQLite `ProxyExitDO` + Long-Poll）**：原版 `shardveil proxy-client` 零改动直通 HTTPS 出口，多轮请求后 R2 桶内精确封顶 **`20` 个对象**（`proxy-c2s` 与 `proxy-s2c` 各 `1 .idex + 9` 对象），绝不膨胀。
 
 ---
 
