@@ -1,6 +1,6 @@
 ---
 title: "模式选择与动态速率/成本控制"
-description: "ghost / balanced / resilient / turbo 安全与性能取舍、AIMD 动态防限流与 60s 流量护栏"
+description: "ghost / balanced / resilient / turbo 安全与性能取舍、AIMD 防限流与 60s 流量护栏"
 ---
 # 模式选择、动态速率与云流量成本控制
 

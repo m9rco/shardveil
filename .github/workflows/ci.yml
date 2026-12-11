@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   lint-and-e2e:
-    name: Lint, Clippy, Unit & 7-Stage Live E2E (Linux x86_64)
+    name: Lint, Clippy, Unit & 8-Stage Live E2E (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, S3 Compliance, CAS Race & 3-Cloud RS Failover tests
         run: cargo test --workspace --locked
-      - name: 7-Stage Live Multi-Process E2E (Completions + 5-Magic + 3-Cloud RS Outage + TCP Tunnel)
+      - name: 8-Stage Live Multi-Process E2E (Completions + 5-Magic + 3-Cloud RS + Tunnel + Mixed Proxy)
         run: ./scripts/test-e2e.sh
       - name: Shell & PowerShell script syntax check
         run: |
@@ -154,7 +154,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Run native macOS tests & 7-stage live E2E
+      - name: Run native macOS tests & 8-stage live E2E
         run: |
           cargo test --workspace --locked
           ./scripts/test-e2e.sh

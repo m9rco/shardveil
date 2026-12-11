@@ -113,9 +113,25 @@ shardveil inspect ops
 
 ---
 
-## 4. 启动隐蔽 TCP-over-S3 隧道与跨平台后台服务
+## 4. 启动隐蔽流量代理（SOCKS5 + HTTP/HTTPS）与 SSH 隧道
 
-隧道场景推荐使用 `--mode turbo`（最小 `256 B` 量子 + 跳过诱饵下行读，显著降低延迟与云出口费用）：
+代理与隧道场景默认使用 `--mode turbo`（最小 `256 B` 量子 + 跳过诱饵下行读，显著降低延迟与云出口费用）：
+
+### A. 混合流量代理（SOCKS5 + HTTP/HTTPS `CONNECT`，远端 DNS 防泄露）
+
+```sh
+# 远端出口主机（可选 --block-private 拦截内网 IP）
+shardveil proxy-server ops --mode turbo
+
+# 本机混合监听端口（单端口自动识别 SOCKS5h 与 HTTP/HTTPS 代理，可选 --auth user:pass）
+shardveil proxy-client ops --listen 127.0.0.1:10808 --mode turbo
+
+# 立即代理任意浏览器 / CLI / Git 流量
+curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me
+curl -x http://127.0.0.1:10808 https://ifconfig.me
+```
+
+### B. 固定目标 TCP-over-S3 隧道（如 SSH）
 
 ```sh
 # 内网出口主机
@@ -131,5 +147,6 @@ ssh -p 10022 user@127.0.0.1
 一键生成当前操作系统的后台常驻服务配置（macOS LaunchAgent / Linux `systemd --user` / Windows WinSW XML）：
 
 ```sh
-shardveil install-service ops --tunnel-target 127.0.0.1:22
+shardveil install-service ops --proxy-server
+# 或固定 SSH 隧道：shardveil install-service ops --tunnel-target 127.0.0.1:22
 ```

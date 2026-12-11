@@ -1,0 +1,104 @@
+---
+title: "Covert Traffic Proxy (SOCKS5 + HTTP/HTTPS)"
+description: "Unified mixed SOCKS5h + HTTP/HTTPS CONNECT proxy over S3, remote DNS, frame coalescing & SSRF policies"
+---
+# Covert Traffic Proxy (Mixed SOCKS5 + HTTP/HTTPS) & SSH Tunnel
+
+Beyond fixed-destination TCP forwarding (`tunnel-server` / `tunnel-client` for SSH), ShardVeil ships a built-in **multiplexed covert traffic proxy** (`proxy-server` + `proxy-client`) that tunnels browser, CLI, Git, API, and OS-level proxy traffic end-to-end through **public cloud S3 buckets**.
+
+---
+
+## Key Capabilities
+
+- **Single Unified Mixed Port**: Listens on one local port (default `127.0.0.1:10808`) and auto-detects the protocol from the first byte:
+  - **SOCKS5 (RFC 1928 / RFC 1929)**: Full `CONNECT` support (IPv4, domain names, IPv6) plus optional constant-time username/password authentication.
+  - **HTTP / HTTPS Proxy**: Supports both `CONNECT host:port` (HTTPS, TLS, WebSockets, SSH-over-HTTP) and plain HTTP request forwarding (stripping `Proxy-Authorization` and `Proxy-Connection` hop-by-hop headers).
+- **Zero Local DNS Leaks (Remote DNS)**: Domain destinations (`socks5h://`, HTTP `CONNECT`, HTTP URLs) travel verbatim inside `U5SV1 + AONT + 8-real/4-decoy` shards and are resolved exclusively on the remote `proxy-server`.
+- **Multiplexed Frame Coalescing**: A 20 ms / 192 KiB coalescing window batches concurrent TCP streams into shared S3 shard epochs, minimizing S3 request counts and cloud egress costs.
+- **Isolated Sub-Namespaces**: Uses `<namespace>/proxy-c2s` and `<namespace>/proxy-s2c`, allowing messaging, SSH tunneling, and full traffic proxying to coexist on the same channel without collisions.
+- **Access Control & SSRF Guardrails**: Constant-time `--auth user:pass` on `proxy-client`, plus `--block-private` (post-DNS IP check blocking loopback, RFC 1918, link-local, ULA, and CGNAT to defeat DNS rebinding), `--allow-host`, and `--deny-host` on `proxy-server`.
+
+---
+
+## Traffic Proxy Architecture
+
+```mermaid
+flowchart LR
+    Apps["Browser / curl / git / OS Proxy\nSOCKS5h & HTTP/HTTPS"] --> PCli["Local proxy-client\n127.0.0.1:10808\n(Mixed Port + 20ms Coalescing)"]
+    PCli -->|"U5SV1 -> AONT -> Codebook -> 8+4 Shards\n<ns>/proxy-c2s"| Cloud["Public Cloud S3 Buckets\n(R2 / AWS / OSS / COS / B2)"]
+    Cloud -->|".idex CAS + Dynamic AIMD"| PSrv["Remote proxy-server\n(Remote DNS + SSRF/Host Policy)"]
+    PSrv -->|"HTTPS / APIs / Intranet"| Dst["Any Destination Host"]
+    Dst --> PSrv
+    PSrv -->|"<ns>/proxy-s2c"| Cloud
+    Cloud --> PCli
+```
+
+---
+
+## 30-Second Quick Start
+
+### 1. Start `proxy-server` on the remote exit host
+
+```sh
+# Defaults to --mode turbo (256B min quantum, skips decoy GETs for lowest latency & cost)
+shardveil proxy-server ops
+
+# Enable SSRF protection to block loopback & RFC1918 private destinations
+shardveil proxy-server ops --block-private
+
+# Optional fine-grained host allowlist / denylist
+shardveil proxy-server ops --block-private --allow-host "*.github.com" --allow-host "api.openai.com"
+```
+
+### 2. Start the mixed-protocol `proxy-client` locally
+
+```sh
+# Unified SOCKS5 + HTTP/HTTPS proxy on 127.0.0.1:10808
+shardveil proxy-client ops --listen 127.0.0.1:10808
+
+# Optional local authentication (enforced for both SOCKS5 RFC 1929 and HTTP Basic)
+shardveil proxy-client ops --listen 127.0.0.1:10808 --auth alice:strong-pass
+```
+
+### 3. Point your CLI, browser, or OS proxy to it
+
+```sh
+# Option A: SOCKS5h (recommended — remote DNS resolution, zero local DNS leaks)
+curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me
+export ALL_PROXY=socks5h://127.0.0.1:10808
+
+# Option B: HTTP / HTTPS Proxy (universal compatibility with curl, git, Docker, browsers)
+curl -x http://127.0.0.1:10808 https://ifconfig.me
+export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808
+
+# Authenticated requests
+curl --socks5-hostname 127.0.0.1:10808 --proxy-user alice:strong-pass https://ifconfig.me
+curl -x http://alice:strong-pass@127.0.0.1:10808 https://ifconfig.me
+```
+
+> [!TIP]
+> In **macOS System Settings → Network → Proxies**, Windows Proxy Settings, or browser extensions (SwitchyOmega / ZeroOmega), point **HTTP**, **HTTPS**, or **SOCKS5** to `127.0.0.1:10808` to route application traffic transparently over S3.
+
+---
+
+## Mode Trade-offs & Cost Guidance
+
+| Workload | Recommended Mode | Recommended Cloud | Why |
+| --- | --- | --- | --- |
+| Everyday browsing / API / CLI proxy | `--mode turbo` *(default)* | **Cloudflare R2** (zero egress) | `256 B` min quantum + skips decoy GETs for minimal latency & egress |
+| Hostile traffic-analysis networks | `--mode balanced` or `--mode ghost` | R2 + AWS S3 / OSS | Full decoy cover reads + uniform quantum padding + jitter pacing |
+| Multi-cloud outage-resilient proxy | `--mode resilient` | 3-cloud bucket spread | 8 data + 4 RS parity + 4 decoy; survives losing an entire cloud |
+
+Combine with `--max-mb-per-min 32` to enforce a hard 60-second sliding byte budget so runaway downloads never cause surprise cloud bills.
+
+---
+
+## Traffic Proxy vs. Static TCP Tunnel (SSH)
+
+| Feature | `proxy-server` / `proxy-client` | `tunnel-server` / `tunnel-client` |
+| --- | --- | --- |
+| Destination | **Dynamic multi-target** (per-connection via SOCKS5/HTTP) | Fixed single target (e.g. `--target 127.0.0.1:22`) |
+| Protocols | **SOCKS5 (RFC 1928/1929) + HTTP/HTTPS `CONNECT` + Plain HTTP** | Raw TCP (SSH, RDP, Postgres, Redis) |
+| Remote DNS | Built-in (zero local DNS leak) | Resolves `--target` only |
+| Egress Policy | `--block-private`, `--allow-host`, `--deny-host` | Single pinned target |
+| OS Background Service | `shardveil install-service ops --proxy-server` | `shardveil install-service ops --tunnel-target 127.0.0.1:22` |

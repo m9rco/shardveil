@@ -41,7 +41,7 @@ wait_s3() {
   return 1
 }
 
-echo "==> [1/7] Testing shell completion generation & default install.sh completion installation..."
+echo "==> [1/8] Testing shell completion generation & default install.sh completion installation..."
 PKG_DIR="$TMP_DIR/pkg"
 mkdir -p "$PKG_DIR/completions"
 cp "$AGENT_BIN" "$S3_BIN" "$PKG_DIR/"
@@ -76,7 +76,8 @@ test -x "$INST_PREFIX/bin/shardveil-s3"
 test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil-s3"
 test -s "$INST_HOME/.zfunc/_shardveil-s3"
 test -s "$INST_HOME/.config/fish/completions/shardveil-s3.fish"
-"$INST_PREFIX/bin/shardveil" modes | grep -q "resilient"
+MODES_OUT="$("$INST_PREFIX/bin/shardveil" modes)"
+echo "$MODES_OUT" | grep -q "resilient"
 echo "    [OK] Default agent install + optional --role both + bash/zsh/fish/powershell completions verified!"
 
 S3_PORT=19042
@@ -85,7 +86,7 @@ S3_AK="AKIA_E2E_SHARDVEIL"
 S3_SK="SECRET_E2E_SHARDVEIL_KEY_2026"
 S3_BUCKET="telemetry-e2e"
 
-echo "==> [2/7] Starting primary shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
+echo "==> [2/8] Starting primary shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
 "$S3_BIN" \
   --listen "127.0.0.1:${S3_PORT}" \
   --data-dir "$TMP_DIR/s3-data" \
@@ -127,7 +128,7 @@ SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add ops \
   --namespace "edge/v2" \
   --pacing balanced >/dev/null
 
-echo "==> [3/7] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
+echo "==> [3/8] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
 for magic in IDEX1 U5SV1 IDX5A SV5MP U5S2C; do
   RECEIPT="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops "hello-under-${magic}" --magic "$magic" --note "step-${magic}" --json)"
   echo "$RECEIPT" | grep -q "\"idex_magic\":\"${magic}\""
@@ -147,7 +148,7 @@ INSP="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" inspect ops)"
 echo "$INSP" | grep -q "5-Byte Magic    : U5S2C"
 echo "$INSP" | grep -q "8 real + 0 rs + 4 decoy = 12 (N-1), N=13"
 
-echo "==> [4/7] Testing encrypted file drop with BLAKE3 verification..."
+echo "==> [4/8] Testing encrypted file drop with BLAKE3 verification..."
 dd if=/dev/urandom of="$TMP_DIR/sample.bin" bs=1024 count=24 2>/dev/null
 ORIG_HASH="$(hash_file "$TMP_DIR/sample.bin")"
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops --file "$TMP_DIR/sample.bin" >/dev/null
@@ -160,7 +161,7 @@ if [ "$ORIG_HASH" != "$RECV_HASH" ]; then
 fi
 echo "    [OK] Encrypted 24 KiB file round-trip checksum matched."
 
-echo "==> [5/7] Testing custom bijective codebook generation & channel..."
+echo "==> [5/8] Testing custom bijective codebook generation & channel..."
 CUSTOM_CB="$TMP_DIR/custom-cb.json"
 "$AGENT_BIN" codebook generate --name "e2e-custom-dict" --out "$CUSTOM_CB" >/dev/null
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add custom \
@@ -175,7 +176,7 @@ SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send custom "custom-dictionary-se
 SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv custom | grep -q "custom-dictionary-secret"
 echo "    [OK] Custom hybrid assembly codebook verified."
 
-echo "==> [6/7] Testing 3-Cloud Multi-Bucket Horizontal Routing + Reed-Solomon(8+4) Live Cloud Outage Failover..."
+echo "==> [6/8] Testing 3-Cloud Multi-Bucket Horizontal Routing + Reed-Solomon(8+4) Live Cloud Outage Failover..."
 C1_PORT=19051
 C2_PORT=19052
 C3_PORT=19053
@@ -218,7 +219,7 @@ echo "$MC_RECV" | grep -q '"body":"survives-entire-cloud-outage"'
 echo "$MC_RECV" | grep -q '"missing_or_corrupt":4'
 echo "    [OK] Primary S3 cloud killed completely; Bob failed over .idex mirror & healed 4 lost shards via Reed-Solomon!"
 
-echo "==> [7/7] Testing live E2E TCP-over-S3 covert tunnel..."
+echo "==> [7/8] Testing live E2E TCP-over-S3 covert tunnel..."
 ECHO_PORT=19088
 TUNNEL_PORT=19089
 
@@ -261,4 +262,54 @@ if [ "$TUNNEL_REPLY" != "ECHO:shardveil-tcp-over-s3-ok" ]; then
 fi
 echo "    [OK] Live TCP-over-S3 E2E tunnel verified: $TUNNEL_REPLY"
 
-echo "==> All 7 live ShardVeil E2E integration suites PASSED!"
+echo "==> [8/8] Testing live Mixed SOCKS5 + HTTP/HTTPS CONNECT Covert Traffic Proxy over S3..."
+WEB_PORT=19090
+PROXY_PORT=19091
+
+python3 -u - "$WEB_PORT" <<'PY' >"$TMP_DIR/web.log" 2>&1 &
+import http.server, socketserver, sys
+port = int(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = f"PROXY_OK:{self.path}".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+class ReusableTCPServer(socketserver.TCPServer):
+    allow_reuse_address = True
+with ReusableTCPServer(("127.0.0.1", port), Handler) as httpd:
+    httpd.serve_forever()
+PY
+PIDS+=($!)
+
+SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" proxy-server ops --mode turbo --pacing performance >"$TMP_DIR/psrv.log" 2>&1 &
+PIDS+=($!)
+SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" proxy-client ops \
+  --listen "127.0.0.1:${PROXY_PORT}" \
+  --auth "svuser:svpass" \
+  --mode turbo --pacing performance >"$TMP_DIR/pcli.log" 2>&1 &
+PIDS+=($!)
+sleep 1
+
+# 8a. SOCKS5 with RFC 1929 auth + remote hostname resolution (`socks5h://`, `--noproxy ""` forces proxy even for 127.0.0.1)
+SOCKS_OUT="$(curl --noproxy "" -fsS --max-time 20 --socks5-hostname "127.0.0.1:${PROXY_PORT}" --proxy-user "svuser:svpass" "http://127.0.0.1:${WEB_PORT}/via-socks5h")"
+test "$SOCKS_OUT" = "PROXY_OK:/via-socks5h"
+
+# 8b. Plain HTTP proxy with Basic Proxy-Authorization
+HTTP_OUT="$(curl --noproxy "" -fsS --max-time 20 -x "http://svuser:svpass@127.0.0.1:${PROXY_PORT}" "http://127.0.0.1:${WEB_PORT}/via-http-proxy")"
+test "$HTTP_OUT" = "PROXY_OK:/via-http-proxy"
+
+# 8c. HTTP CONNECT tunnel (`curl -p / --proxytunnel`, same path used by HTTPS / TLS)
+CONNECT_OUT="$(curl --noproxy "" -fsS --max-time 20 -p -x "http://svuser:svpass@127.0.0.1:${PROXY_PORT}" "http://127.0.0.1:${WEB_PORT}/via-http-connect")"
+test "$CONNECT_OUT" = "PROXY_OK:/via-http-connect"
+
+# 8d. Wrong proxy credentials MUST be rejected with HTTP 407
+BAD_CODE="$(curl --noproxy "" -s -o /dev/null -w '%{http_code}' --max-time 10 -x "http://svuser:wrong@127.0.0.1:${PROXY_PORT}" "http://127.0.0.1:${WEB_PORT}/denied")"
+test "$BAD_CODE" = "407"
+echo "    [OK] Live Mixed Traffic Proxy verified: SOCKS5h + HTTP Proxy + HTTP CONNECT + Auth 407 guard!"
+
+echo "==> All 8 live ShardVeil E2E integration suites PASSED!"

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { withBase } from "vitepress";
+import { computed, ref } from "vue";
+import { useData, withBase } from "vitepress";
 
+const { lang } = useData();
+const isEn = computed(() => lang.value.startsWith("en"));
 const mode = ref<"stealth" | "tricloud">("tricloud");
 </script>
 
@@ -12,34 +14,45 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
         <div style="display:flex;align-items:center;gap:0.9rem;margin-bottom:1.1rem;">
           <img
             :src="withBase('/logo.svg')"
-            alt="ShardVeil Emblem"
-            width="62"
-            height="62"
+            alt="ShardVeil Mascot"
+            width="64"
+            height="64"
             style="flex-shrink:0;filter:drop-shadow(0 6px 18px rgba(6,182,212,0.28));"
           />
           <div>
             <h1 class="sv-hero-title" style="margin:0;">ShardVeil</h1>
-            <div style="font-family:var(--vp-font-family-mono);font-size:0.76rem;color:var(--sv-text-muted);margin-top:0.15rem;">
-              MULTI-CLOUD ZERO-KNOWLEDGE COVERT S3 PROTOCOL
+            <div style="font-family:var(--vp-font-family-mono);font-size:0.75rem;color:var(--sv-text-muted);margin-top:0.15rem;">
+              MULTI-CLOUD ZERO-KNOWLEDGE COVERT S3 PROTOCOL &amp; TRAFFIC PROXY
             </div>
           </div>
         </div>
 
         <div class="sv-badge-row">
           <span class="sv-pill">U5SV1 DOUBLE-AEAD</span>
-          <span class="sv-pill sv-pill--emerald">MULTI-CLOUD P2P + RS</span>
+          <span class="sv-pill sv-pill--emerald">SOCKS5 + HTTP PROXY &amp; SSH</span>
           <span class="sv-pill sv-pill--amber">iOS 17+ &amp; macOS 14+</span>
         </div>
 
-        <p class="sv-hero-lead">
+        <p v-if="!isEn" class="sv-hero-lead">
           <strong>默认公有云点对点中继，免自建服务器</strong>——直接复用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2
-          等云厂商桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。内置四档安全/性能模式（<code>ghost</code> / <code>balanced</code> / <code>resilient</code> / <code>turbo</code>）、动态 AIMD 速率与费用护栏、原生 <strong>iOS / macOS Swift 伴侣端</strong>，自建 <code>shardveil-s3</code> 仅作可选附加功能。
+          等云厂商桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。同时提供<strong>单端口混合 SOCKS5 + HTTP/HTTPS 流量代理</strong>、SSH 隧道、四档安全/性能模式、动态 AIMD 速率护栏与原生 <strong>iOS / macOS 伴侣端</strong>；自建 <code>shardveil-s3</code> 仅作可选附加功能。
+        </p>
+        <p v-else class="sv-hero-lead">
+          <strong>Public-cloud P2P relay by default — zero self-hosted server needed.</strong> Spread
+          <strong>8 real + 4 decoy (+ optional RS parity)</strong> shards horizontally across Cloudflare R2, AWS S3, Aliyun OSS, Tencent COS, and Backblaze B2. Includes a
+          <strong>unified SOCKS5 + HTTP/HTTPS covert traffic proxy</strong>, SSH tunnel, four security-vs-performance modes, dynamic AIMD cost guardrails, and native <strong>iOS / macOS companion apps</strong>.
         </p>
 
         <div class="sv-cta-row">
-          <a class="sv-btn sv-btn--primary" :href="withBase('/guide/quickstart')">快速上手 &amp; 一键安装</a>
-          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/apple-companion')">iOS / macOS 伴侣端</a>
-          <a class="sv-btn sv-btn--ghost" :href="withBase('/guide/modes-and-rate-control')">模式与动态限速</a>
+          <a class="sv-btn sv-btn--primary" :href="withBase(isEn ? '/en/guide/quickstart' : '/guide/quickstart')">
+            {{ isEn ? "Quick Start & Install" : "快速上手 & 一键安装" }}
+          </a>
+          <a class="sv-btn sv-btn--ghost" :href="withBase(isEn ? '/en/guide/traffic-proxy' : '/guide/traffic-proxy')">
+            {{ isEn ? "Traffic Proxy (SOCKS5/HTTP)" : "隐蔽流量代理" }}
+          </a>
+          <a class="sv-btn sv-btn--ghost" :href="withBase(isEn ? '/en/guide/apple-companion' : '/guide/apple-companion')">
+            {{ isEn ? "iOS / macOS App" : "iOS / macOS 伴侣端" }}
+          </a>
         </div>
       </div>
 
@@ -60,7 +73,7 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
                 fontSize: '0.7rem',
               }"
             >
-              多云 Resilient 8+4+4
+              {{ isEn ? "Multi-Cloud Resilient 8+4+4" : "多云 Resilient 8+4+4" }}
             </button>
             <button
               type="button"
@@ -75,7 +88,7 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
                 fontSize: '0.7rem',
               }"
             >
-              单桶 Balanced 8+4
+              {{ isEn ? "Single-Bucket 8+4" : "单桶 Balanced 8+4" }}
             </button>
           </div>
         </div>
@@ -124,9 +137,13 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
               <span class="sv-chip sv-chip--idex">.idex</span>
             </div>
           </div>
-          <div style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
-            • 每云独立 AIMD 速率与 60s 字节预算，防限流防天价账单<br />
+          <div v-if="!isEn" style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
+            • 每云独立 AIMD 速率与 60s 字节预算，防限流防意外账单<br />
             • 单云仅见 4 片 &lt; K=8 零泄露；整云宕机 RS + 镜像 .idex 无损自愈
+          </div>
+          <div v-else style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
+            • Independent per-cloud AIMD pacing + 60s byte budget cost guardrails<br />
+            • 4 coded shards/cloud (&lt; K=8) = zero single-cloud leak; lossless RS failover
           </div>
         </div>
 
@@ -134,7 +151,7 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
           <div class="sv-cloud-box">
             <div class="sv-cloud-label">
               <span>S3 Bucket: edge-r2</span>
-              <span>N-1 = 12 等长分片 + .idex</span>
+              <span>{{ isEn ? "N-1 = 12 equal shards + .idex" : "N-1 = 12 等长分片 + .idex" }}</span>
             </div>
             <div class="sv-shard-chips">
               <span class="sv-chip sv-chip--real">R0</span>
@@ -152,9 +169,13 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
               <span class="sv-chip sv-chip--idex">.idex [SV5MP]</span>
             </div>
           </div>
-          <div style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
+          <div v-if="!isEn" style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
             • 缺失任意 1 个真分片 → AONT 零比特恢复<br />
             • 支持 <code>ghost</code> / <code>balanced</code> / <code>turbo</code> 一键切换安全与成本取舍
+          </div>
+          <div v-else style="color:#94a3b8;font-size:0.72rem;line-height:1.5;">
+            • Missing even 1 real shard → 0-bit AONT recovery for MITM adversaries<br />
+            • Switch <code>ghost</code> / <code>balanced</code> / <code>turbo</code> per channel or command
           </div>
         </div>
       </div>

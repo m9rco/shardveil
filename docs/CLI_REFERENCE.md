@@ -65,12 +65,19 @@ shardveil codebook export [--out ./builtin.json]
 shardveil codebook generate --name my-team-dict --out ./custom.json
 ```
 
-### TCP-over-S3 隐蔽隧道与系统服务
+### 隐蔽流量代理（Mixed SOCKS5 + HTTP/HTTPS）、SSH 隧道与系统服务
 
 ```sh
-shardveil tunnel-server <channel> --target 127.0.0.1:22 --pacing performance
-shardveil tunnel-client <channel> --listen 127.0.0.1:10022 --pacing performance
-shardveil install-service <channel> [--tunnel-target 127.0.0.1:22]
+# 混合流量代理（单端口自动识别 SOCKS5 + HTTP/HTTPS CONNECT + 明文 HTTP）
+shardveil proxy-server <channel> [--mode turbo] [--block-private] [--allow-host "*.example.com"] [--deny-host "*.internal"]
+shardveil proxy-client <channel> [--listen 127.0.0.1:10808] [--auth user:pass] [--mode turbo]
+
+# 固定目标 TCP-over-S3 隧道（如 SSH）
+shardveil tunnel-server <channel> --target 127.0.0.1:22 [--mode turbo]
+shardveil tunnel-client <channel> --listen 127.0.0.1:10022 [--mode turbo]
+
+# 安装原生系统常驻服务（macOS LaunchAgent / Linux systemd --user / Windows WinSW）
+shardveil install-service <channel> [--proxy-server | --tunnel-target 127.0.0.1:22]
 ```
 
 ---

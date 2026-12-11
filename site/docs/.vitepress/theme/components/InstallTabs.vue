@@ -1,39 +1,72 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useData } from "vitepress";
 
 type TabId = "unix" | "windows" | "musl" | "selfhosted";
+
+const { lang } = useData();
+const isEn = computed(() => lang.value.startsWith("en"));
 
 const active = ref<TabId>("unix");
 const copied = ref(false);
 
-const tabs: { id: TabId; label: string; note: string; cmd: string }[] = [
-  {
-    id: "unix",
-    label: "macOS / Linux 一键安装",
-    note: "默认仅安装 shardveil 客户端（直连多云 S3/R2/OSS/COS/B2），自动校验 SHA256SUMS 并默认写入 bash/zsh/fish 自动补全。",
-    cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh",
-  },
-  {
-    id: "windows",
-    label: "Windows PowerShell",
-    note: "自动识别 x86_64 / ARM64 MSVC，默认安装 shardveil.exe，加入用户 PATH 并在 PowerShell $PROFILE 中幂等注册补全。",
-    cmd: "irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex",
-  },
-  {
-    id: "musl",
-    label: "Linux 静态 musl",
-    note: "零 glibc 依赖静态链接包，适用于 Alpine Linux、OpenWrt、极简容器或低版本发行版。",
-    cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --libc musl",
-  },
-  {
-    id: "selfhosted",
-    label: "附加安装自建 S3 服务端",
-    note: "可选附加功能：同时安装 shardveil 与零知识自建 S3 协议服务端 shardveil-s3（Windows 传 -Role both）。",
-    cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --role both",
-  },
-];
+const tabs = computed<{ id: TabId; label: string; note: string; cmd: string }[]>(() =>
+  isEn.value
+    ? [
+        {
+          id: "unix",
+          label: "macOS / Linux One-Line",
+          note: "Installs shardveil client by default (direct multi-cloud S3/R2/OSS/COS/B2), verifies SHA256SUMS, and configures bash/zsh/fish completions automatically.",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh",
+        },
+        {
+          id: "windows",
+          label: "Windows PowerShell",
+          note: "Auto-detects x86_64 / ARM64 MSVC, installs shardveil.exe into user PATH, and registers PowerShell completions in $PROFILE.",
+          cmd: "irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex",
+        },
+        {
+          id: "musl",
+          label: "Linux Static musl",
+          note: "Zero-glibc statically linked archive ideal for Alpine Linux, OpenWrt, minimal containers, or older distros.",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --libc musl",
+        },
+        {
+          id: "selfhosted",
+          label: "Optional Self-Hosted S3",
+          note: "Optional add-on: installs both shardveil and the self-hosted zero-knowledge S3 server shardveil-s3 (Windows: -Role both).",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --role both",
+        },
+      ]
+    : [
+        {
+          id: "unix",
+          label: "macOS / Linux 一键安装",
+          note: "默认仅安装 shardveil 客户端（直连多云 S3/R2/OSS/COS/B2），自动校验 SHA256SUMS 并默认写入 bash/zsh/fish 自动补全。",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh",
+        },
+        {
+          id: "windows",
+          label: "Windows PowerShell",
+          note: "自动识别 x86_64 / ARM64 MSVC，默认安装 shardveil.exe，加入用户 PATH 并在 PowerShell $PROFILE 中幂等注册补全。",
+          cmd: "irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex",
+        },
+        {
+          id: "musl",
+          label: "Linux 静态 musl",
+          note: "零 glibc 依赖静态链接包，适用于 Alpine Linux、OpenWrt、极简容器或低版本发行版。",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --libc musl",
+        },
+        {
+          id: "selfhosted",
+          label: "附加安装自建 S3 服务端",
+          note: "可选附加功能：同时安装 shardveil 与零知识自建 S3 协议服务端 shardveil-s3（Windows 传 -Role both）。",
+          cmd: "curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh -s -- --role both",
+        },
+      ]
+);
 
-const current = computed(() => tabs.find((t) => t.id === active.value) ?? tabs[0]);
+const current = computed(() => tabs.value.find((t) => t.id === active.value) ?? tabs.value[0]);
 
 async function copyCmd() {
   try {
@@ -48,9 +81,15 @@ async function copyCmd() {
 
 <template>
   <section class="sv-section">
-    <h2 class="sv-section-title">一键安装（默认免自建 · 自动写入 Shell 补全）</h2>
+    <h2 class="sv-section-title">
+      {{ isEn ? "One-Line Install (Client-First · Default Shell Completions)" : "一键安装（默认免自建 · 自动写入 Shell 补全）" }}
+    </h2>
     <p class="sv-section-sub">
-      8 目标平台全自动 CI 预编译（macOS ARM64/Intel · Linux x64/ARM64 glibc &amp; musl · Windows x64/ARM64），开箱即连多云 S3。
+      {{
+        isEn
+          ? "Prebuilt across 8 CLI targets + native iOS 17+ IPA & Universal macOS 14+ App — ready for multi-cloud S3 out of the box."
+          : "8 个桌面/服务器目标平台 + 原生 iOS 17+ IPA & 通用 macOS 14+ App 全自动 CI 预编译，开箱直连多云 S3。"
+      }}
     </p>
 
     <div
@@ -127,7 +166,7 @@ async function copyCmd() {
               cursor: pointer;
             "
           >
-            {{ copied ? "已复制 ✓" : "复制" }}
+            {{ copied ? (isEn ? "Copied ✓" : "已复制 ✓") : (isEn ? "Copy" : "复制") }}
           </button>
         </div>
         <p style="margin: 0.75rem 0 0; font-size: 0.85rem; color: var(--sv-text-muted);">

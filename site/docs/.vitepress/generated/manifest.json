@@ -1,61 +1,185 @@
 {
-  "generatedAt": "2026-12-11T06:37:52.739Z",
+  "generatedAt": "2026-12-11T06:57:56.604Z",
   "pages": [
     {
-      "group": "快速入门",
+      "locale": "zh",
+      "group": "快速入门与实战",
       "slug": "quickstart",
       "route": "/guide/quickstart",
+      "relMd": "guide/quickstart.md",
+      "relHtml": "guide/quickstart.html",
       "title": "快速开始与一键安装",
       "source": "docs/QUICKSTART.md"
     },
     {
-      "group": "快速入门",
+      "locale": "zh",
+      "group": "快速入门与实战",
+      "slug": "traffic-proxy",
+      "route": "/guide/traffic-proxy",
+      "relMd": "guide/traffic-proxy.md",
+      "relHtml": "guide/traffic-proxy.html",
+      "title": "隐蔽流量代理（SOCKS5 + HTTP/HTTPS）",
+      "source": "docs/TRAFFIC_PROXY.md"
+    },
+    {
+      "locale": "zh",
+      "group": "快速入门与实战",
       "slug": "modes-and-rate-control",
       "route": "/guide/modes-and-rate-control",
+      "relMd": "guide/modes-and-rate-control.md",
+      "relHtml": "guide/modes-and-rate-control.html",
       "title": "模式选择与动态速率/成本控制",
       "source": "docs/MODES_AND_RATE_CONTROL.md"
     },
     {
-      "group": "快速入门",
-      "slug": "cli-reference",
-      "route": "/guide/cli-reference",
-      "title": "CLI 命令与 Shell 补全",
-      "source": "docs/CLI_REFERENCE.md"
-    },
-    {
-      "group": "快速入门",
+      "locale": "zh",
+      "group": "快速入门与实战",
       "slug": "apple-companion",
       "route": "/guide/apple-companion",
+      "relMd": "guide/apple-companion.md",
+      "relHtml": "guide/apple-companion.html",
       "title": "iOS / macOS 原生伴侣端",
       "source": "docs/APPLE_COMPANION.md"
     },
     {
+      "locale": "zh",
+      "group": "快速入门与实战",
+      "slug": "cli-reference",
+      "route": "/guide/cli-reference",
+      "relMd": "guide/cli-reference.md",
+      "relHtml": "guide/cli-reference.html",
+      "title": "CLI 命令与 Shell 补全",
+      "source": "docs/CLI_REFERENCE.md"
+    },
+    {
+      "locale": "zh",
       "group": "核心协议与密码学",
       "slug": "architecture",
       "route": "/guide/architecture",
+      "relMd": "guide/architecture.md",
+      "relHtml": "guide/architecture.html",
       "title": "系统架构与威胁模型",
       "source": "docs/ARCHITECTURE.md"
     },
     {
+      "locale": "zh",
       "group": "核心协议与密码学",
       "slug": "protocol",
       "route": "/guide/protocol",
+      "relMd": "guide/protocol.md",
+      "relHtml": "guide/protocol.html",
       "title": "线缆与加密协议规范 (v1)",
       "source": "docs/PROTOCOL.md"
     },
     {
+      "locale": "zh",
       "group": "核心协议与密码学",
       "slug": "reed-solomon-multibucket",
       "route": "/guide/reed-solomon-multibucket",
+      "relMd": "guide/reed-solomon-multibucket.md",
+      "relHtml": "guide/reed-solomon-multibucket.html",
       "title": "Reed-Solomon 与多云多桶路由",
       "source": "docs/REED_SOLOMON_AND_MULTIBUCKET.md"
     },
     {
+      "locale": "zh",
       "group": "可选附加组件",
       "slug": "s3-server",
       "route": "/guide/s3-server",
+      "relMd": "guide/s3-server.md",
+      "relHtml": "guide/s3-server.html",
       "title": "可选自建 shardveil-s3 服务端",
       "source": "docs/S3_SERVER.md"
+    },
+    {
+      "locale": "en",
+      "group": "Getting Started",
+      "slug": "quickstart",
+      "route": "/en/guide/quickstart",
+      "relMd": "en/guide/quickstart.md",
+      "relHtml": "en/guide/quickstart.html",
+      "title": "Quick Start & One-Line Install",
+      "source": "docs/en/QUICKSTART.md"
+    },
+    {
+      "locale": "en",
+      "group": "Getting Started",
+      "slug": "traffic-proxy",
+      "route": "/en/guide/traffic-proxy",
+      "relMd": "en/guide/traffic-proxy.md",
+      "relHtml": "en/guide/traffic-proxy.html",
+      "title": "Covert Traffic Proxy (SOCKS5 + HTTP/HTTPS)",
+      "source": "docs/en/TRAFFIC_PROXY.md"
+    },
+    {
+      "locale": "en",
+      "group": "Getting Started",
+      "slug": "modes-and-rate-control",
+      "route": "/en/guide/modes-and-rate-control",
+      "relMd": "en/guide/modes-and-rate-control.md",
+      "relHtml": "en/guide/modes-and-rate-control.html",
+      "title": "Modes, Dynamic AIMD & Cost Guard",
+      "source": "docs/en/MODES_AND_RATE_CONTROL.md"
+    },
+    {
+      "locale": "en",
+      "group": "Getting Started",
+      "slug": "apple-companion",
+      "route": "/en/guide/apple-companion",
+      "relMd": "en/guide/apple-companion.md",
+      "relHtml": "en/guide/apple-companion.html",
+      "title": "iOS / macOS Native Companion",
+      "source": "docs/en/APPLE_COMPANION.md"
+    },
+    {
+      "locale": "en",
+      "group": "Getting Started",
+      "slug": "cli-reference",
+      "route": "/en/guide/cli-reference",
+      "relMd": "en/guide/cli-reference.md",
+      "relHtml": "en/guide/cli-reference.html",
+      "title": "CLI Reference & Shell Completions",
+      "source": "docs/en/CLI_REFERENCE.md"
+    },
+    {
+      "locale": "en",
+      "group": "Protocol & Cryptography",
+      "slug": "architecture",
+      "route": "/en/guide/architecture",
+      "relMd": "en/guide/architecture.md",
+      "relHtml": "en/guide/architecture.html",
+      "title": "Architecture & Threat Model",
+      "source": "docs/en/ARCHITECTURE.md"
+    },
+    {
+      "locale": "en",
+      "group": "Protocol & Cryptography",
+      "slug": "protocol",
+      "route": "/en/guide/protocol",
+      "relMd": "en/guide/protocol.md",
+      "relHtml": "en/guide/protocol.html",
+      "title": "Wire & Crypto Specification (v1)",
+      "source": "docs/en/PROTOCOL.md"
+    },
+    {
+      "locale": "en",
+      "group": "Protocol & Cryptography",
+      "slug": "reed-solomon-multibucket",
+      "route": "/en/guide/reed-solomon-multibucket",
+      "relMd": "en/guide/reed-solomon-multibucket.md",
+      "relHtml": "en/guide/reed-solomon-multibucket.html",
+      "title": "Reed-Solomon & Multi-Cloud Routing",
+      "source": "docs/en/REED_SOLOMON_AND_MULTIBUCKET.md"
+    },
+    {
+      "locale": "en",
+      "group": "Optional Add-On",
+      "slug": "s3-server",
+      "route": "/en/guide/s3-server",
+      "relMd": "en/guide/s3-server.md",
+      "relHtml": "en/guide/s3-server.html",
+      "title": "Optional Self-Hosted shardveil-s3",
+      "source": "docs/en/S3_SERVER.md"
     }
   ]
 }

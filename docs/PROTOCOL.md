@@ -1,111 +1,98 @@
-# ShardVeil Wire & Cryptographic Protocol Specification (v1)
+# ShardVeil 线缆与密码学协议规范 (v1)
 
-This document defines the exact cryptographic primitives, binary wire formats, `.idex` five-magic-header compatibility contract, S3 REST interface coverage, and concurrency pacing behavior shared across `shardveil-core`, `shardveil-s3`, and `shardveil-agent`.
+本文档定义 `shardveil-core`、`shardveil-agent`、`apple/ShardVeilKit` 以及可选服务端 `shardveil-s3` 共同遵循的字节级密码学原语、线缆格式、五魔术头 `.idex` 兼容契约、多路复用代理帧规范与 S3 REST 接口覆盖。
 
 ---
 
-## 1. Identities & Key Hierarchy
+## 1. 身份体系与密钥层级
 
-### 1.1 Peer Identity
-Each peer holds a 32-byte `master_seed` expanded via `HKDF-SHA256(salt = "shardveil-identity-seed-v1", ikm = master_seed)`:
-- `ed25519_seed = HKDF-Expand(info = "ed25519-identity", len = 32)` -> Ed25519 signing keypair
-- `x25519_secret = HKDF-Expand(info = "x25519-static", len = 32)` -> X25519 static keypair
+### 1.1 对等体身份
+每个节点持有 32 字节 `master_seed`，经 `HKDF-SHA256(salt = "shardveil-identity-seed-v1", ikm = master_seed)` 派生：
+- `ed25519_seed = HKDF-Expand(info = "ed25519-identity", len = 32)` → Ed25519 签名密钥对
+- `x25519_secret = HKDF-Expand(info = "x25519-static", len = 32)` → X25519 静态密钥对
 
-Shareable formats:
-- **Raw Public Identity (64 bytes)**: `ed25519_pub (32B) || x25519_pub (32B)`
-- **Public Identity Line**: `"shardveil-v1 " || base64_std(raw_public_identity)`
-- **Fingerprint (`pin`)**: `"SHA256:" || base64_std_no_pad(SHA256(raw_public_identity))`
+公开交换格式：
+- **原始公钥（64 字节）**：`ed25519_pub (32B) || x25519_pub (32B)`
+- **公开身份行**：`"shardveil-v1 " || base64_std(raw_public_identity)`
+- **指纹（`pin`）**：`"SHA256:" || base64_std_no_pad(SHA256(raw_public_identity))`
 
-### 1.2 Symmetric Channel Root Key
-Two paired peers `(A, B)` sharing `channel_id` and optional `psk` compute an order-independent `channel_root_key` (32 bytes):
+### 1.2 对称通道根密钥
+配对双方 `(A, B)` 共享 `channel_id` 与可选 `psk`，计算与顺序无关的 32 字节 `channel_root_key`：
 
 ```text
-dh_static = X25519(local.x25519_secret, peer.x25519_pub)   # reject all-zero
+dh_static = X25519(local.x25519_secret, peer.x25519_pub)   # 拒绝全零低阶点
 (pk1, pk2) = sort_lex(A.raw_public, B.raw_public)
 salt = SHA256("shardveil-channel-root-v1" || pk1 || pk2 || u32_be(len(channel_id)) || channel_id)
 ikm  = dh_static || optional_psk
 channel_root_key = HKDF-SHA256(salt, ikm, info = "shardveil-channel-root-key", len = 32)
 ```
 
-### 1.3 Pairing Deep-Link URI
+### 1.3 配对深链 URI
 ```text
 shardveil://channel?endpoint=<urlenc>&bucket=<urlenc>&region=<urlenc>&channel=<urlenc>&peer=<urlenc>&pin=SHA256:<b64>[&psk=<urlenc>]
 ```
 
 ---
 
-## 2. Inner Double-Layer Authenticated Encryption (`U5SV1`)
+## 2. 内层双层认证加密（`U5SV1`）
 
-Every message/file/tunnel batch is sealed into a forward-secret, double-authenticated `U5SV1` envelope using two independent AEAD cipher families:
-- **Layer 1 (Inner AEAD)**: `AES-256-GCM`
-- **Layer 2 (Outer AEAD)**: `ChaCha20-Poly1305`
+每条消息、文件、代理或隧道批次均使用两套独立 AEAD 算法族封装为具备前向保密性的 `U5SV1` 信封：
+- **Layer 1（内层 AEAD）**：`AES-256-GCM`
+- **Layer 2（外层 AEAD）**：`ChaCha20-Poly1305`
 
-### 2.1 Per-Envelope Key Derivation
-Sender generates a fresh ephemeral X25519 keypair `(eph_priv, eph_pub)` and random 16-byte `envelope_id`:
+### 2.1 逐信封密钥派生
+发送方每次生成全新临时 X25519 密钥对 `(eph_priv, eph_pub)` 与 16 字节随机 `envelope_id`：
 
 ```text
-eph_shared    = X25519(eph_priv, recipient.x25519_pub)      # reject all-zero
+eph_shared    = X25519(eph_priv, recipient.x25519_pub)      # 拒绝全零
 static_shared = X25519(sender.x25519_secret, recipient.x25519_pub)
 ikm           = eph_shared || static_shared || optional_psk
 salt          = SHA256("U5SV1-KDF-SALT-v1" || u32_be(len(channel_id)) || channel_id
                        || u64_be(epoch) || u64_be(seq) || envelope_id || eph_pub)
 okm (88B)     = HKDF-SHA256(salt, ikm, info = "U5SV1-DOUBLE-AEAD-KEYS-v1", len = 88)
 
-k_inner     = okm[0..32]    # AES-256-GCM key
-nonce_inner = okm[32..44]   # AES-256-GCM 96-bit nonce
-k_outer     = okm[44..76]   # ChaCha20-Poly1305 key
-nonce_outer = okm[76..88]   # ChaCha20-Poly1305 96-bit nonce
+k_inner     = okm[0..32]    # AES-256-GCM 密钥
+nonce_inner = okm[32..44]   # AES-256-GCM 96-bit Nonce
+k_outer     = okm[44..76]   # ChaCha20-Poly1305 密钥
+nonce_outer = okm[76..88]   # ChaCha20-Poly1305 96-bit Nonce
 ```
 
-### 2.2 Inner Plaintext Frame (Protected by Layer 1 AES-256-GCM)
+### 2.2 内层明文帧（由 Layer 1 AES-256-GCM 保护）
 ```text
 offset  len    field
 0       1      kind (0x01=Text, 0x02=Binary, 0x03=File, 0x10=TunnelData, 0x11=TunnelCtrl, 0x20=Heartbeat)
-1       1      inner_flags (bit 0: RFC 1951 raw DEFLATE compressed)
+1       1      inner_flags (bit 0: RFC 1951 原始 DEFLATE 压缩)
 2       8      timestamp_ms (u64 BE)
 10      8      seq (u64 BE)
 18      32     sender_ed25519_pub
 50      4      payload_len (u32 BE)
-54      L      payload (raw or raw-DEFLATE compressed)
+54      L      payload (原始或 DEFLATE 压缩载荷)
 54+L    2      padding_len (u16 BE)
-56+L    P      random CSPRNG padding
+56+L    P      CSPRNG 随机填充
 56+L+P  64     ed25519_sig = Ed25519_Sign(sender_ed25519, SHA256("U5SV1-INNER-ED25519-SIG-v1"
                              || u32_be(len(channel_id)) || channel_id || epoch || seq
                              || envelope_id || eph_pub || inner_body[0..56+L+P]))
 ```
 
-Layer 1 AAD:
-```text
-aad_l1 = "U5SV1:L1:AES256GCM:" || u32_be(len(channel_id)) || channel_id || epoch || seq || envelope_id || eph_pub
-ct_l1  = AES_256_GCM_Seal(k_inner, nonce_inner, inner_frame, aad_l1)
-```
-
-### 2.3 Outer Envelope Header & Layer 2 ChaCha20-Poly1305 (76-byte Header)
+### 2.3 外层 76 字节头与 Layer 2 ChaCha20-Poly1305
 ```text
 offset  len  field
 0       5    magic = b"U5SV1"
 5       1    version = 0x01
-6       1    outer_flags (bit 1: PSK required)
+6       1    outer_flags (bit 1: 要求 PSK)
 7       1    suite_id = 0x01 (AES-256-GCM + ChaCha20-Poly1305)
 8       8    epoch (u64 BE)
 16      8    seq (u64 BE)
 24      16   envelope_id
 40      32   eph_pub (X25519)
-72      4    outer_ct_len (u32 BE, equals len(ct_l1) + 16)
-```
-
-Layer 2 AAD & final U5SV1 envelope:
-```text
-aad_l2    = "U5SV1:L2:CHACHA20POLY1305:" || header[0..76]
-ct_l2     = ChaCha20Poly1305_Seal(k_outer, nonce_outer, ct_l1, aad_l2)
-u5sv1_env = header[0..76] || ct_l2
+72      4    outer_ct_len (u32 BE, 等于 len(ct_l1) + 16)
 ```
 
 ---
 
-## 3. AONT (All-or-Nothing Transform)
+## 3. AONT 全有或全无变换
 
-Before sharding, the entire `u5sv1_env` (including its `U5SV1` header and `eph_pub`) is passed through a BLAKE3-based Rivest/Boyko AONT (`+40` bytes overhead):
+在分片前，完整的 `u5sv1_env`（含 `U5SV1` 头与 `eph_pub`）经过基于 BLAKE3 的 AONT 变换（开销固定 `+40` 字节）：
 
 ```text
 M'          = b"AONT" || u32_be(len(u5sv1_env)) || u5sv1_env
@@ -116,125 +103,58 @@ tail        = K_pkg XOR H                                   # 32 bytes
 aont_pkg    = masked_body || tail
 ```
 
-Inversion requires **100% of `masked_body` and `tail` intact**:
-1. `H = BLAKE3_derive_key("shardveil-aont-digest-v1", masked_body)`
-2. `K_pkg = tail XOR H`
-3. `M' = masked_body XOR BLAKE3_XOF(K_pkg)`
-4. Constant-time verify `M'[0..4] == b"AONT"` and exact length.
+逆变换要求 `masked_body` 与 `tail` **100% 完整无损**，缺失任意 1 字节均无法计算 `H`，`K_pkg` 保持完整 256-bit 熵。
 
 ---
 
-## 4. Fixed `N - 1` Shard Synthesis: Stripe Interleaving + 8 Real / 4 Decoy + Codebook
+## 4. 固定 `N - 1` 分片合成：条带交错 + 可选 RS + 8 真 4 诱饵 + 混合字典
 
-### 4.1 Epoch Schedule Key
-```text
-schedule_key = BLAKE3_derive_key(
-    "shardveil-epoch-schedule-v1",
-    channel_root_key || u32_be(len(channel_id)) || channel_id || u64_be(epoch) || envelope_id || mix_salt
-)
-```
-
-### 4.2 Default Geometry (`N = 13`, `N - 1 = 12` Fixed S3 Shards)
-- `real_shards = 8`
-- `decoy_shards = 4`
-- `total_shards = N - 1 = 12` (plus 1 `.idex` atomic pointer = `N = 13` objects)
-- `stripe_size = 64` bytes (configurable multiple of 16)
-- `min_shard_quantum = 4096` bytes (configurable; pads small messages to uniform shard sizes)
-
-### 4.3 Stripe Interleaving
-1. Compute `per_shard_len = align_up(max(ceil(len(aont_pkg) / real_shards), min_shard_quantum), stripe_size)`.
-2. Pad `aont_pkg` with CSPRNG bytes to `per_shard_len * real_shards`.
-3. For each round `r = 0 .. per_shard_len / stripe_size`:
-   - Derive a Fisher-Yates permutation `π_r` of `0..real_shards` from `BLAKE3_XOF("shardveil-stripe-perm-v1", schedule_key || epoch || r)`.
-   - Scatter stripe `r * real_shards + k` into real shard `π_r[k]` at byte offset `r * stripe_size`.
-
-### 4.4 Decoy Shards & Slot Permutation
-- Synthesize `decoy_shards = 4` deterministic bodies of exact length `per_shard_len` via `BLAKE3_XOF("shardveil-decoy-body-v1", schedule_key || epoch || decoy_idx)`.
-- Map logical shards `[real_0..real_7, decoy_0..decoy_3]` into physical S3 slots `0..11` using `σ = FisherYates(BLAKE3_XOF("shardveil-slot-perm-v1", schedule_key || epoch || 0))`.
-
-### 4.5 Hybrid Assembly Codebook (`Codebook`)
-The built-in default codebook (`shardveil-builtin-v1`, or a user-supplied custom JSON codebook verified for strict S-box bijectivity) performs:
-1. **S3 Key & Content-Type Synthesis**: Deterministically maps `(schedule_key, codebook_id, namespace, epoch, slot_index)` to benign cloud asset paths like `assets/chunks/a3f0/chunk-91c2....dat` or `telemetry/v2/batches/7e11/part-....parquet` with matching MIME types.
-2. **Container Wrapping & Bijective Byte Mixing** (`+32` bytes per shard = 24B header + 8B trailer):
-   - Header `[0..8]`: benign container tag selected from codebook templates.
-   - Header `[8..12]`: `u32_be(body_len) XOR xof_mask`.
-   - Header `[12..24]`: deterministic XOF container metadata.
-   - Body: for each stripe `s`, select bijective 256-byte page `P = sbox_pages[(page_seed + s) % num_pages]`, transform `out[j] = P[in[j] XOR xof_mask[j]]`.
-   - Trailer `[0..8]`: truncated `BLAKE3_derive_key("shardveil-codebook-wrapper-tag-v1", schedule_key || codebook_id || epoch || slot_index || header || mixed_body)`.
-3. **Shard Root Commitment**:
-   - `shard_root_hash = BLAKE3_derive_key("shardveil-shard-root-v1", concat_{slot=0..N-2}(u16_be(slot) || BLAKE3(wrapped_shard[slot])))`.
+- **轮次调度密钥**：`schedule_key = BLAKE3_derive_key("shardveil-epoch-schedule-v1", channel_root_key || u32_be(len(channel_id)) || channel_id || u64_be(epoch) || envelope_id || mix_salt)`。
+- **分片几何 (`N - 1 = K + P + D`)**：
+  - 默认：`8 真 + 0 RS + 4 诱饵 = 12` 分片（+ `.idex` 共 13 对象）。
+  - 多云容灾（`resilient`）：`8 真 + 4 RS + 4 诱饵 = 16` 分片，采用 GF(2⁸)（本原多项式 `0x11D`）系统化 Vandermonde Reed-Solomon 编码。
+- **条带交错**：按 64B 条带对齐后，每轮通过 `BLAKE3_XOF("shardveil-stripe-perm-v1", ...)` Fisher-Yates 置换打散至 8 个真分片。
+- **诱饵与物理槽位映射**：4 个诱饵由 `BLAKE3_XOF("shardveil-decoy-body-v1", ...)` 确定性生成，全部逻辑分片经 `shardveil-slot-perm-v1` 置换写入物理槽位 `0..N-2`。
+- **混合组装字典（Codebook）**：默认内置 `shardveil-builtin-v1`（规范 JSON ID `f9c5100f911eaa4cec4571a78e5acd96`），提供拟真 S3 对象路径/MIME、24B 容器头、16 页 256B 双射 S-Box 条带字节混合以及 8B BLAKE3 完整性尾部。
 
 ---
 
-## 5. Five-Magic-Header Atomic Pointer (`.idex`) & Smooth Compatibility
+## 5. 五魔术头原子指针（`.idex`）与平滑兼容
 
-Stored at `<namespace>/.idex` (or `.idex` if namespace is empty) and updated atomically via S3 `If-Match: <prev_etag>` / `If-None-Match: *`.
+存放在 `<namespace>/.idex`，通过 S3 条件写 `If-Match: <prev_etag>` / `If-None-Match: *` 实现无锁 CAS 原子切换：
 
-### 5.1 Five Canonical 5-Byte Magic Headers
-
-| Magic | Hex Bytes | Version Byte | Behavior & Compatibility Role |
+| 魔术头 | 十六进制 | 版本 | 兼容与功能定位 |
 | --- | --- | --- | --- |
-| `U5SV1` | `55 35 53 56 31` | `0x01` | Canonical v1 single-commit atomic pointer with anti-rollback hash chain. |
-| `IDEX1` | `49 44 45 58 31` | `0x01` | Legacy compact v1 compatible format (smallest body, no ring/TLV). |
-| `IDX5A` | `49 44 58 35 41` | `0x02` | Stealth disguised pointer carrying a 32-byte telemetry JSON cover prefix authenticated in AAD. |
-| `SV5MP` | `53 56 35 4D 50` | `0x03` | Multi-pointer sliding-window ring (current commit + up to 8 recent commits for catch-up). |
-| `U5S2C` | `55 35 53 32 43` | `0x04` | Forward-compatible extensible TLV pointer (`critical = false` unknown TLVs skipped smoothly; `critical = true` unknown TLVs rejected safely). |
+| `U5SV1` | `55 35 53 56 31` | `0x01` | 规范 v1 单指针原子提交（含防回滚链） |
+| `IDEX1` | `49 44 45 58 31` | `0x01` | 轻量兼容 v1 紧凑格式 |
+| `IDX5A` | `49 44 58 35 41` | `0x02` | 隐蔽伪装头（AAD 内嵌 32B 遥测 JSON 掩护前缀） |
+| `SV5MP` | `53 56 35 4D 50` | `0x03` | 多指针滑动窗口环（当前 + 最多 8 条历史 epoch 追平） |
+| `U5S2C` | `55 35 53 32 43` | `0x04` | 前向可扩展 TLV 指针（未知非关键 TLV 平滑跳过，未知关键 TLV 安全拒绝） |
 
-### 5.2 `.idex` Binary Envelope
+---
+
+## 6. 多路复用隧道与混合流量代理帧规范
+
+封装于 `MessageKind::TunnelData` (`0x10`) 内，按子命名空间隔离：
+- 静态 TCP/SSH 隧道：`<ns>/c2s` 与 `<ns>/s2c`
+- 混合 SOCKS5 + HTTP/HTTPS 流量代理：`<ns>/proxy-c2s` 与 `<ns>/proxy-s2c`
+
+批量合并帧格式（20–25 ms 窗口合并，单批最高 192 KiB）：
 ```text
-offset          len  field
-0               5    magic (one of U5SV1 | IDEX1 | IDX5A | SV5MP | U5S2C)
-5               1    format_version
-6               1    flags (bit 0: history ring, bit 1: TLV extensions)
-7               1    disguise_len (0 for most magics; 32 for IDX5A)
-8               12   nonce (random 96-bit ChaCha20-Poly1305 nonce)
-20              4    ct_len (u32 BE, plaintext_len + 16)
-24              D    disguise_prefix (D = disguise_len)
-24+D            C    ChaCha20Poly1305_Seal(k_idex, nonce, body,
-                       aad = "SHARDVEIL-IDEX-AAD-v1:" || channel_id || raw[0..24+D])
+batch := u32_be(frame_count) || frame[0] || ... || frame[frame_count - 1]
+frame := op(u8) || stream_id(u32_be) || payload_len(u32_be) || payload[payload_len]
 ```
-where `k_idex = BLAKE3_derive_key("shardveil-idex-aead-key-v1", channel_root_key || u32_be(len(channel_id)) || channel_id)`.
 
-### 5.3 Smooth Cross-Magic Migration
-Readers accept **all 5 magic headers** seamlessly on every poll. Writers may transition cleanly between any two magic headers across epochs (e.g., `IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C`) while preserving:
-- Strictly monotonic `epoch` and `generation`
-- `prev_idex_hash = BLAKE3(previous_raw_idex_bytes)` anti-rollback verification
-- Ring history preservation when moving into or between `SV5MP` and `U5S2C`.
-
----
-
-## 6. Controlled Concurrency & Latency Pacing Profiles
-
-| Profile | `max_concurrency` | Per-Shard Jitter | Commit Settle Jitter | Poll Backoff | Cover-Read Decoys |
-| --- | --- | --- | --- | --- | --- |
-| `stealth` | `2` | `80..260 ms` | `120..350 ms` | `800..4000 ms` | `true` (fetches all 12) |
-| `balanced` (default) | `4` | `15..65 ms` | `25..80 ms` | `250..1500 ms` | `true` (fetches all 12) |
-| `performance` | `6` | `0..10 ms` | `0..8 ms` | `40..350 ms` | `false` (fetches 8 real) |
-
-All shard PUTs and GETs are cryptographically shuffled per epoch before dispatch.
-
----
-
-## 7. S3 REST Protocol Coverage (`shardveil-s3` & `S3Client`)
-
-| Operation | HTTP Method & Path | Key Semantics |
+| 操作码 | 名称 | 载荷定义 |
 | --- | --- | --- |
-| `ListBuckets` | `GET /` | `ListAllMyBucketsResult` XML |
-| `CreateBucket` | `PUT /{bucket}` | Bucket name validation, `409 BucketAlreadyOwnedByYou` |
-| `HeadBucket` | `HEAD /{bucket}` | `200 OK` / `404 NoSuchBucket` |
-| `DeleteBucket` | `DELETE /{bucket}` | `204 No Content` / `409 BucketNotEmpty` |
-| `ListObjectsV2` | `GET /{bucket}?list-type=2` | `prefix`, `delimiter`, `max-keys`, `continuation-token`, `start-after` |
-| `ListObjects` (v1) | `GET /{bucket}` | `prefix`, `delimiter`, `marker`, `max-keys` |
-| `PutObject` | `PUT /{bucket}/{key}` | MD5 `ETag`, `x-amz-meta-*`, conditional **`If-Match`** & **`If-None-Match: *`** CAS |
-| `CopyObject` | `PUT /{bucket}/{key}` (`x-amz-copy-source`) | Server-side copy with `CopyObjectResult` XML |
-| `GetObject` | `GET /{bucket}/{key}` | Full or `Range: bytes=start-end` (`206 Partial Content`), `If-None-Match` (`304`) |
-| `HeadObject` | `HEAD /{bucket}/{key}` | Metadata + `ETag` + `Content-Length` + conditional headers |
-| `DeleteObject` | `DELETE /{bucket}/{key}` | Idempotent `204 No Content` |
-| `DeleteObjects` | `POST /{bucket}?delete` | Batch XML deletion returning `DeleteResult` |
-| `CreateMultipartUpload` | `POST /{bucket}/{key}?uploads` | Returns `UploadId` XML |
-| `UploadPart` | `PUT /{bucket}/{key}?partNumber=n&uploadId=id` | Stores part `1..10000`, returns part `ETag` |
-| `ListParts` | `GET /{bucket}/{key}?uploadId=id` | `ListPartsResult` XML |
-| `ListMultipartUploads` | `GET /{bucket}?uploads` | `ListMultipartUploadsResult` XML |
-| `CompleteMultipartUpload` | `POST /{bucket}/{key}?uploadId=id` | Verifies ascending parts & ETags, computes multipart `ETag`, supports CAS |
-| `AbortMultipartUpload` | `DELETE /{bucket}/{key}?uploadId=id` | Cleans up staged parts |
-| Auth | `AWS4-HMAC-SHA256` | Header auth + Presigned query auth + SHA-256 payload check + ±15 min clock skew |
+| `0x01` | `FRAME_OPEN` | 空（打开固定 `tunnel-server` 目标） |
+| `0x02` | `FRAME_DATA` | 原始 TCP 流字节 |
+| `0x03` | `FRAME_CLOSE` | 空（优雅关闭指定流） |
+| `0x10` | `OP_PROXY_OPEN` | `u16_be(host_len) \|\| host_utf8 \|\| u16_be(port)`（远端执行 DNS 解析） |
+| `0x11` | `OP_PROXY_OPEN_ACK` | `status(u8: 0=成功, 1=失败, 2=策略拒绝, 3=不可达, 4=连接被拒) \|\| utf8_msg` |
+
+---
+
+## 7. S3 REST 协议覆盖（`S3Client` 与可选 `shardveil-s3`）
+
+完整支持 AWS Signature Version 4（Header 与 Presigned Query）、Path-Style / Virtual-Host-Style、桶管理、对象 CRUD、`If-Match`/`If-None-Match` 条件 CAS、`Range` 断点读、`ListObjectsV1/V2`、`CopyObject`、批量 XML `DeleteObjects` 以及完整 Multipart Upload 生命周期。

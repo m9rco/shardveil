@@ -1,0 +1,100 @@
+# 隐蔽流量代理（Mixed SOCKS5 + HTTP/HTTPS Proxy）与 SSH 隧道
+
+除了面向固定单端口（如 SSH）的 `tunnel-server` / `tunnel-client`，ShardVeil 原生内置了**多路复用隐蔽流量代理**（`proxy-server` + `proxy-client`），可将任意浏览器、CLI、Git、Docker、系统代理流量经由**公有云 S3 对象存储桶**端到端加密转发至远端出口节点。
+
+---
+
+## 核心特性
+
+- **单端口混合协议自动识别（Mixed Port）**：本地仅监听 1 个端口（默认 `127.0.0.1:10808`），根据连接首字节自动区分：
+  - **SOCKS5（RFC 1928 / RFC 1929）**：完整支持 `CONNECT`（IPv4 / 域名 / IPv6）与可选用户名密码鉴权。
+  - **HTTP / HTTPS 代理**：同时支持 `CONNECT host:port`（HTTPS / TLS / SSH-over-HTTP / WebSocket）与明文 HTTP 代理转发（自动剥离 `Proxy-Authorization` / `Proxy-Connection` 逐跳头）。
+- **零本地 DNS 泄露（Remote DNS）**：使用 `socks5h://` 或 HTTP 代理时，目标域名原样经 `U5SV1 + AONT + 8真4诱饵分片` 送达远端 `proxy-server` 后再执行 DNS 解析，本地网络与中间人无法观测任何 DNS 查询。
+- **多流合并打包（Frame Coalescing）**：20ms / 192 KiB 合并窗口将浏览器并发建立的多条 TCP 流合并进同一次 S3 分片提交，大幅降低 S3 请求次数与公有云流量费用。
+- **独立命名空间不冲突**：代理使用 `<namespace>/proxy-c2s` 与 `<namespace>/proxy-s2c`，可与普通消息（`<namespace>`）和 SSH 隧道（`<namespace>/c2s`）共享同一通道同时运行。
+- **出口访问控制与 SSRF 防护**：支持 `--auth user:pass` 本地常量时间鉴权，出口端支持 `--block-private`（解析后拦截回环、RFC1918 私网、链路本地与 CGNAT IP，防 DNS Rebinding）、`--allow-host` 白名单与 `--deny-host` 黑名单。
+
+---
+
+## 流量代理架构
+
+```mermaid
+flowchart LR
+    Apps["浏览器 / curl / git / 系统代理\nSOCKS5h & HTTP/HTTPS"] --> PCli["本地 proxy-client\n127.0.0.1:10808\n(Mixed Port + 20ms 帧合并)"]
+    PCli -->|"U5SV1 -> AONT -> Codebook -> 8+4 分片\n<ns>/proxy-c2s"| Cloud["公有云 S3 桶\n(R2 / AWS / OSS / COS / B2)"]
+    Cloud -->|".idex CAS + AIMD 动态限速"| PSrv["远端 proxy-server\n(远端 DNS 解析 + SSRF/域名策略)"]
+    PSrv -->|"HTTPS / API / 内网服务"| Dst["任意目标主机"]
+    Dst --> PSrv
+    PSrv -->|"<ns>/proxy-s2c"| Cloud
+    Cloud --> PCli
+```
+
+---
+
+## 快速上手（30 秒启动全协议流量代理）
+
+### 1. 在远端出口主机启动 `proxy-server`
+
+```sh
+# 默认使用 turbo 模式（256B 最小量子 + 跳过诱饵下行读，延迟最低、最省流量费）
+shardveil proxy-server ops
+
+# 如仅允许访问公网（拦截内网/回环 IP，防 SSRF），加上 --block-private
+shardveil proxy-server ops --block-private
+
+# 可选按域名精确控制出口白名单 / 黑名单
+shardveil proxy-server ops --block-private --allow-host "*.github.com" --allow-host "api.openai.com"
+```
+
+### 2. 在本机启动混合端口 `proxy-client`
+
+```sh
+# 单端口同时提供 SOCKS5 + HTTP/HTTPS 代理（默认 127.0.0.1:10808）
+shardveil proxy-client ops --listen 127.0.0.1:10808
+
+# 可选开启本地鉴权（同时作用于 SOCKS5 RFC 1929 与 HTTP Basic Proxy-Authorization）
+shardveil proxy-client ops --listen 127.0.0.1:10808 --auth alice:strong-pass
+```
+
+### 3. 在终端、浏览器或系统代理中使用
+
+```sh
+# 方式 A：SOCKS5h（推荐，远端解析域名，零本地 DNS 泄露）
+curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me
+export ALL_PROXY=socks5h://127.0.0.1:10808
+
+# 方式 B：HTTP / HTTPS 代理（兼容绝大多数 CLI、Git、Docker 与系统代理）
+curl -x http://127.0.0.1:10808 https://ifconfig.me
+export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808
+
+# 带鉴权示例
+curl --socks5-hostname 127.0.0.1:10808 --proxy-user alice:strong-pass https://ifconfig.me
+curl -x http://alice:strong-pass@127.0.0.1:10808 https://ifconfig.me
+```
+
+> [!TIP]
+> 在 **macOS 系统设置 → 网络 → 代理** 或浏览器插件（SwitchyOmega / ZeroOmega）中，将 **Web 代理 (HTTP)**、**安全 Web 代理 (HTTPS)** 或 **SOCKS 代理** 均指向 `127.0.0.1:10808` 即可透明接管应用流量。
+
+---
+
+## 模式取舍与费用建议
+
+| 场景 | 推荐模式 | 推荐云桶 | 说明 |
+| --- | --- | --- | --- |
+| 日常网页 / API / CLI 代理 | `--mode turbo` *(默认)* | **Cloudflare R2**（零出口费） | 最小填充 `256 B` + 跳过诱饵读，交互延迟最低、无下行账单 |
+| 严苛审查环境下的低频代理 | `--mode balanced` 或 `--mode ghost` | R2 + AWS S3 / OSS | 全量诱饵掩护读 + 统一填充量子 + 抖动限速，隐蔽性拉满 |
+| 跨多云抗单云封禁/宕机代理 | `--mode resilient` | 3 家云桶横向分片 | 8 真 + 4 RS + 4 诱饵，任意一家云厂商失联不断连 |
+
+配合 `--max-mb-per-min 32` 可在频道级别锁死 60 秒滑动流量预算上限，彻底杜绝大文件下载触发意外云账单。
+
+---
+
+## 流量代理 vs 静态 TCP 隧道（SSH）对比
+
+| 能力 | `proxy-server` / `proxy-client` | `tunnel-server` / `tunnel-client` |
+| --- | --- | --- |
+| 目标地址 | **动态多目标**（每次连接由 SOCKS5/HTTP 指定） | 静态单目标（如 `--target 127.0.0.1:22`） |
+| 支持协议 | **SOCKS5 (RFC 1928/1929) + HTTP/HTTPS `CONNECT` + 明文 HTTP** | 任意原始 TCP（SSH / RDP / Postgres / Redis） |
+| 远端 DNS 解析 | 原生支持（零本地 DNS 泄露） | 仅解析 `--target` |
+| 出口策略 | `--block-private` / `--allow-host` / `--deny-host` | 固定单一目标 |
+| 后台常驻服务 | `shardveil install-service ops --proxy-server` | `shardveil install-service ops --tunnel-target 127.0.0.1:22` |

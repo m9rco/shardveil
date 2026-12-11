@@ -32,7 +32,7 @@ shardveil channel add ops \
   --bucket edge-r2 --access-key "$R2_AK" --secret-key "$R2_SK" \
   --peer "shardveil-v1 <APPLE_APP_PUBLIC_LINE>" --mode balanced
 
-shardveil channel export ops
+shardveil channel uri ops
 # 输出: shardveil://channel?endpoint=...&bucket=edge-r2&region=auto&channel=ops&peer=...&pin=SHA256:...
 ```
 

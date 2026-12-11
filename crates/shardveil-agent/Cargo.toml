@@ -24,6 +24,7 @@ rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shardveil-core = { path = "../shardveil-core" }
+subtle.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

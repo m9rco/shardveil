@@ -18,19 +18,20 @@ if (!Array.isArray(manifest.pages) || manifest.pages.length === 0) {
 }
 
 for (const page of manifest.pages) {
-  const mdPath = path.join(siteRoot, "docs", "guide", `${page.slug}.md`);
+  const mdPath = path.join(siteRoot, "docs", page.relMd);
   if (!fs.existsSync(mdPath)) {
     throw new Error(`Missing synced markdown file: ${mdPath}`);
   }
 }
 
 if (process.argv.includes("--verify-build")) {
-  console.log("[check-docs] Building VitePress static site...");
+  console.log("[check-docs] Building bilingual (ZH + EN) VitePress static site...");
   execSync("npx vitepress build docs", { cwd: siteRoot, stdio: "inherit" });
 
   const expectedHtml = [
     path.join(distDir, "index.html"),
-    ...manifest.pages.map((p) => path.join(distDir, "guide", `${p.slug}.html`)),
+    path.join(distDir, "en", "index.html"),
+    ...manifest.pages.map((p) => path.join(distDir, p.relHtml)),
   ];
   for (const htmlFile of expectedHtml) {
     if (!fs.existsSync(htmlFile)) {
@@ -44,5 +45,5 @@ if (process.argv.includes("--verify-build")) {
       throw new Error(`Found accidental Markdown-escaped raw HTML block in ${htmlFile}`);
     }
   }
-  console.log(`[check-docs] Verified ${expectedHtml.length} built HTML pages in ${distDir}.`);
+  console.log(`[check-docs] Verified ${expectedHtml.length} bilingual built HTML pages in ${distDir}.`);
 }

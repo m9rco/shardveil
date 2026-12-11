@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "shardveil-agent"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1556,6 +1556,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shardveil-core",
+ "subtle",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1565,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "shardveil-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1600,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "shardveil-s3"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",

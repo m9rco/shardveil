@@ -1,7 +1,7 @@
 import { defineConfig } from "vitepress";
 import { defineTeekConfig } from "vitepress-theme-teek/config";
-import { nav } from "./generated/nav.mts";
-import { sidebar } from "./generated/sidebar.mts";
+import { enNav, zhNav } from "./generated/nav.mts";
+import { enSidebar, zhSidebar } from "./generated/sidebar.mts";
 
 const teekConfig = defineTeekConfig({
   themeEnhance: { enabled: false },
@@ -13,9 +13,6 @@ const teekConfig = defineTeekConfig({
 
 export default defineConfig({
   title: "ShardVeil",
-  description:
-    "面向多云 S3 的零知识端到端隐蔽加密通信协议：U5SV1 双层 AEAD、AONT、混合字典、8真4诱饵、Reed-Solomon 多云容灾、动态 AIMD 速率控制与五魔术头 .idex 原子指针。",
-  lang: "zh-CN",
   appearance: "dark",
   base: "/shardveil/",
   lastUpdated: true,
@@ -39,35 +36,47 @@ export default defineConfig({
       };
     },
   },
+  locales: {
+    root: {
+      label: "简体中文",
+      lang: "zh-CN",
+      description:
+        "面向多云 S3 的零知识端到端隐蔽加密通信、混合 SOCKS5/HTTP 流量代理与 SSH 隧道协议。",
+      themeConfig: {
+        nav: zhNav,
+        sidebar: zhSidebar,
+        outline: { level: [2, 3], label: "本页目录" },
+        docFooter: { prev: "上一篇", next: "下一篇" },
+        sidebarMenuLabel: "文档目录",
+        returnToTopLabel: "返回顶部",
+        langMenuLabel: "切换语言",
+        lastUpdated: { text: "最近更新" },
+      },
+    },
+    en: {
+      label: "English",
+      lang: "en-US",
+      link: "/en/",
+      description:
+        "Zero-knowledge end-to-end covert communication, mixed SOCKS5 + HTTP/HTTPS traffic proxy, and SSH tunnel over multi-cloud S3.",
+      themeConfig: {
+        nav: enNav,
+        sidebar: enSidebar,
+        outline: { level: [2, 3], label: "On this page" },
+        docFooter: { prev: "Previous", next: "Next" },
+        sidebarMenuLabel: "Menu",
+        returnToTopLabel: "Back to top",
+        langMenuLabel: "Change language",
+        lastUpdated: { text: "Last updated" },
+      },
+    },
+  },
   themeConfig: {
     logo: "/logo.svg",
     siteTitle: "ShardVeil",
-    nav,
-    sidebar,
-    outline: { level: [2, 3], label: "本页目录" },
-    docFooter: { prev: "上一篇", next: "下一篇" },
-    sidebarMenuLabel: "文档目录",
-    returnToTopLabel: "返回顶部",
-    lastUpdated: { text: "最近更新" },
     socialLinks: [{ icon: "github", link: "https://github.com/m9rco/shardveil" }],
     search: {
       provider: "local",
-      options: {
-        translations: {
-          button: { buttonText: "搜索文档", buttonAriaLabel: "搜索文档" },
-          modal: {
-            displayDetails: "显示详细列表",
-            resetButtonTitle: "重置搜索",
-            backButtonTitle: "关闭搜索",
-            noResultsText: "未找到相关内容",
-            footer: {
-              selectText: "选择",
-              navigateText: "切换",
-              closeText: "关闭",
-            },
-          },
-        },
-      },
     },
     footer: {
       message: "Released under the MIT License · Built with VitePress + Teek",

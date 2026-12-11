@@ -1,6 +1,7 @@
 //! `shardveil` — End-to-End Encrypted Covert S3 Communication & Tunnel CLI / Daemon.
 
 mod config;
+mod proxy;
 mod tunnel;
 
 use crate::config::{
@@ -164,6 +165,48 @@ enum Commands {
         pacing: Option<String>,
     },
 
+    /// Run a covert E2E traffic proxy exit server (SOCKS5 + HTTP/HTTPS exit over `<ns>/proxy-c2s` & `proxy-s2c`).
+    ProxyServer {
+        /// Configured channel name.
+        channel: String,
+        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Pacing profile override (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
+        /// Block connections to private, loopback, link-local, and multicast IPs (SSRF guard).
+        #[arg(long, default_value_t = false)]
+        block_private: bool,
+        /// Optional repeatable host/domain allowlist (exact match or `*.example.com`).
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
+        /// Optional repeatable host/domain denylist (exact match or `*.internal`).
+        #[arg(long = "deny-host")]
+        deny_hosts: Vec<String>,
+        /// Outbound TCP dial timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        connect_timeout_secs: u64,
+    },
+
+    /// Run a local mixed SOCKS5 + HTTP/HTTPS covert traffic proxy listener (`127.0.0.1:10808`).
+    ProxyClient {
+        /// Configured channel name.
+        channel: String,
+        /// Local mixed proxy listen address (auto-detects SOCKS5 & HTTP/HTTPS CONNECT).
+        #[arg(long, default_value = "127.0.0.1:10808")]
+        listen: SocketAddr,
+        /// Optional local proxy authentication (`<username>:<password>` for SOCKS5 & HTTP Basic).
+        #[arg(long)]
+        auth: Option<String>,
+        /// Operation mode override (ghost, balanced, resilient, turbo; default: turbo).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Pacing profile override (stealth, balanced, performance).
+        #[arg(long)]
+        pacing: Option<String>,
+    },
+
     /// Benchmark full U5SV1 + AONT + Codebook + Shards + S3 round-trip latency and dynamic rate telemetry.
     Bench {
         /// Configured channel name.
@@ -190,6 +233,9 @@ enum Commands {
         /// If set, runs `tunnel-server --target <addr>` instead of `watch`.
         #[arg(long)]
         tunnel_target: Option<String>,
+        /// If set, runs `proxy-server` (SOCKS5 + HTTP/HTTPS exit node) instead of `watch`.
+        #[arg(long, default_value_t = false)]
+        proxy_server: bool,
     },
 
     /// Print the security/stealth vs performance/cost trade-off matrix for all operation modes.
@@ -763,6 +809,95 @@ async fn main() -> Result<()> {
             tunnel::run_tunnel_client(tx_ch, rx_ch, listen).await?;
         }
 
+        Commands::ProxyServer {
+            channel,
+            mode,
+            pacing,
+            block_private,
+            allow_hosts,
+            deny_hosts,
+            connect_timeout_secs,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let mode_ov = Some(match mode.as_deref() {
+                Some(m) => OperationMode::parse(m)?,
+                None => OperationMode::Turbo,
+            });
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let base_ns = profile.namespace.trim_matches('/');
+            let c2s_ns = join_ns(base_ns, "proxy-c2s");
+            let s2c_ns = join_ns(base_ns, "proxy-s2c");
+
+            let rx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp.clone(),
+                Some(c2s_ns),
+                Some(IdexMagic::Sv5mp),
+                pacing_ov.clone(),
+                mode_ov,
+            )?);
+            let tx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp,
+                Some(s2c_ns),
+                Some(IdexMagic::Sv5mp),
+                pacing_ov,
+                mode_ov,
+            )?);
+            let policy = proxy::ProxyServerPolicy {
+                block_private,
+                allow_hosts,
+                deny_hosts,
+                connect_timeout: std::time::Duration::from_secs(connect_timeout_secs.max(1)),
+            };
+            proxy::run_proxy_server(rx_ch, tx_ch, policy).await?;
+        }
+
+        Commands::ProxyClient {
+            channel,
+            listen,
+            auth,
+            mode,
+            pacing,
+        } => {
+            let kp = load_identity()?;
+            let profile = load_channel(&channel)?;
+            let mode_ov = Some(match mode.as_deref() {
+                Some(m) => OperationMode::parse(m)?,
+                None => OperationMode::Turbo,
+            });
+            let pacing_ov = pacing
+                .as_deref()
+                .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
+                .transpose()?;
+            let parsed_auth = auth.as_deref().map(proxy::ProxyAuth::parse).transpose()?;
+            let base_ns = profile.namespace.trim_matches('/');
+            let c2s_ns = join_ns(base_ns, "proxy-c2s");
+            let s2c_ns = join_ns(base_ns, "proxy-s2c");
+
+            let tx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp.clone(),
+                Some(c2s_ns),
+                Some(IdexMagic::Sv5mp),
+                pacing_ov.clone(),
+                mode_ov,
+            )?);
+            let rx_ch = Arc::new(open_channel_from_profile(
+                &profile,
+                kp,
+                Some(s2c_ns),
+                Some(IdexMagic::Sv5mp),
+                pacing_ov,
+                mode_ov,
+            )?);
+            proxy::run_proxy_client(tx_ch, rx_ch, listen, parsed_auth).await?;
+        }
+
         Commands::Bench {
             channel,
             size,
@@ -856,8 +991,9 @@ async fn main() -> Result<()> {
         Commands::InstallService {
             channel,
             tunnel_target,
+            proxy_server,
         } => {
-            install_native_service(&channel, tunnel_target.as_deref())?;
+            install_native_service(&channel, tunnel_target.as_deref(), proxy_server)?;
         }
 
         Commands::Completions { shell, out } => {
@@ -1223,7 +1359,11 @@ fn join_ns(base: &str, suffix: &str) -> String {
     }
 }
 
-fn install_native_service(channel: &str, tunnel_target: Option<&str>) -> Result<()> {
+fn install_native_service(
+    channel: &str,
+    tunnel_target: Option<&str>,
+    proxy_server: bool,
+) -> Result<()> {
     let exe = std::env::current_exe().context("resolve shardveil executable path")?;
     let exe_str = exe.display().to_string();
 
@@ -1235,7 +1375,11 @@ fn install_native_service(channel: &str, tunnel_target: Option<&str>) -> Result<
         let label = format!("dev.shardveil.agent.{channel}");
         let plist_path = plist_dir.join(format!("{label}.plist"));
 
-        let args_xml = if let Some(target) = tunnel_target {
+        let args_xml = if proxy_server {
+            format!(
+                "    <string>{exe_str}</string>\n    <string>proxy-server</string>\n    <string>{channel}</string>"
+            )
+        } else if let Some(target) = tunnel_target {
             format!(
                 "    <string>{exe_str}</string>\n    <string>tunnel-server</string>\n    <string>{channel}</string>\n    <string>--target</string>\n    <string>{target}</string>"
             )
@@ -1282,7 +1426,9 @@ fn install_native_service(channel: &str, tunnel_target: Option<&str>) -> Result<
         let unit_name = format!("shardveil-{channel}.service");
         let unit_path = unit_dir.join(&unit_name);
 
-        let exec_start = if let Some(target) = tunnel_target {
+        let exec_start = if proxy_server {
+            format!("{exe_str} proxy-server {channel}")
+        } else if let Some(target) = tunnel_target {
             format!("{exe_str} tunnel-server {channel} --target {target}")
         } else {
             format!("{exe_str} watch {channel}")
@@ -1317,7 +1463,9 @@ WantedBy=default.target
         let svc_dir = config::ensure_config_dir()?.join("services");
         std::fs::create_dir_all(&svc_dir)?;
         let xml_path = svc_dir.join(format!("shardveil-{channel}.xml"));
-        let args = if let Some(target) = tunnel_target {
+        let args = if proxy_server {
+            format!("proxy-server {channel}")
+        } else if let Some(target) = tunnel_target {
             format!("tunnel-server {channel} --target {target}")
         } else {
             format!("watch {channel}")
@@ -1350,7 +1498,7 @@ WantedBy=default.target
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (exe_str, channel, tunnel_target);
+        let _ = (exe_str, channel, tunnel_target, proxy_server);
         anyhow::bail!("automatic service installation is not supported on this OS")
     }
 }
