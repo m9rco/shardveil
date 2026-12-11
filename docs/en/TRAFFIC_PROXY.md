@@ -195,6 +195,6 @@ shardveil ss-export \
   --tag "ShardVeil-1C"
 ```
 
-> [!WARNING]
-> **Cloudflare Hosted Workers Policy Note (Entry 1C)**: While `workers/shardveil-cf-exit` implements Entry 1C and passes local `wrangler dev` E2E at `22 ms` (64 KiB SHA-256 verified), empirical deployment testing confirms that Cloudflare's automated Workers abuse scanner flags Shadowsocks/`v2ray-plugin` scripts on hosted Workers (returning `1101` / `522`). Use **Entry 1B (`/ws`)** or **Entry 1A (R2 S3)** on hosted Cloudflare Workers, and use self-hosted **`shardveil ss-server` + Caddy/Nginx TLS** for production `ss://` WebSocket exits.
+> [!TIP]
+> **Why Entry 1C runs on self-hosted `shardveil ss-server` instead of Cloudflare Workers**: Empirical testing confirmed that Cloudflare's automated scanner blocks Shadowsocks/`v2ray-plugin` scripts on hosted Workers (`1101` / `522`). Accordingly, `workers/shardveil-cf-exit` stays **pure `1A + 1B`** for reliable Cloudflare Free Plan operation, while standard `ss://` WebSocket exits run cleanly on self-hosted **`shardveil ss-server` + Caddy/Nginx TLS**.
 

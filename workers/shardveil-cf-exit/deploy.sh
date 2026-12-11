@@ -57,7 +57,6 @@ rand_b64() {
 S3_ACCESS_KEY="${S3_ACCESS_KEY:-SVCF$(rand_hex 10 | tr '[:lower:]' '[:upper:]')}"
 S3_SECRET_KEY="${S3_SECRET_KEY:-$(rand_hex 24)}"
 WORKER_TOKEN="${WORKER_TOKEN:-$(rand_hex 24)}"
-SS_PASSWORD="${SS_PASSWORD:-$(rand_hex 20)}"
 WORKER_MASTER_SEED_B64="${WORKER_MASTER_SEED_B64:-$(rand_b64 32)}"
 
 # Auto-detect local Rust `shardveil` public identity for Entry 1A if not set
@@ -93,7 +92,6 @@ CHANNEL_ID='${CHANNEL_ID}'
 S3_ACCESS_KEY='${S3_ACCESS_KEY}'
 S3_SECRET_KEY='${S3_SECRET_KEY}'
 WORKER_TOKEN='${WORKER_TOKEN}'
-SS_PASSWORD='${SS_PASSWORD}'
 WORKER_MASTER_SEED_B64='${WORKER_MASTER_SEED_B64}'
 CLIENT_PEER_IDENTITY='${CLIENT_PEER_IDENTITY:-}'
 EOF
@@ -153,15 +151,6 @@ else
   BASE_HTTP_URL="${WORKER_URL:-https://${WORKER_NAME}.<your-subdomain>.workers.dev}"
 fi
 BASE_WS_URL="${BASE_HTTP_URL/https:\/\//wss://}/ws"
-BASE_SS_WS_URL="${BASE_HTTP_URL/https:\/\//wss://}/ss"
-BASE_HOST="${BASE_HTTP_URL#https://}"
-BASE_HOST="${BASE_HOST%%/*}"
-SS_URI="$(node -e '
-const [host, pass] = process.argv.slice(1);
-const user = Buffer.from(`aes-256-gcm:${pass}`).toString("base64").replace(/=+$/, "");
-const plugin = encodeURIComponent(`v2ray-plugin;tls;mux=0;mode=websocket;host=${host};path=/ss`);
-console.log(`ss://${user}@${host}:443/?plugin=${plugin}#ShardVeil-CF`);
-' "$BASE_HOST" "$SS_PASSWORD")"
 
 if [ "${SKIP_SECRETS:-0}" != "1" ]; then
   put_secret() {
@@ -177,7 +166,6 @@ if [ "${SKIP_SECRETS:-0}" != "1" ]; then
   put_secret "S3_ACCESS_KEY" "$S3_ACCESS_KEY"
   put_secret "S3_SECRET_KEY" "$S3_SECRET_KEY"
   put_secret "WORKER_TOKEN" "$WORKER_TOKEN"
-  put_secret "SS_PASSWORD" "$SS_PASSWORD"
   put_secret "WORKER_MASTER_SEED_B64" "$WORKER_MASTER_SEED_B64"
   if [ -n "${CLIENT_PEER_IDENTITY:-}" ]; then
     put_secret "CLIENT_PEER_IDENTITY" "$CLIENT_PEER_IDENTITY"
@@ -204,18 +192,6 @@ cat <<EOF
 ====================================================================
  Worker Endpoint : ${BASE_HTTP_URL}
  Credentials     : ${CREDS_FILE} (chmod 600, gitignored)
-
---------------------------------------------------------------------
- [Entry 1C — Standard Shadowsocks + WebSocket (Shadowrocket / Clash / v2rayN)]
---------------------------------------------------------------------
-  # SIP002/SIP003 URI (import directly in Shadowrocket / v2rayN / Clash):
-  ${SS_URI}
-
-  # Or connect via native ShardVeil CLI:
-  shardveil proxy-client \\
-    --ss-ws '${BASE_SS_WS_URL}' \\
-    --ss-password '${SS_PASSWORD}' \\
-    --listen 127.0.0.1:10808
 
 --------------------------------------------------------------------
  [Entry 1B — Recommended for daily browsing: 30-80ms RTT, 0 DO cost]

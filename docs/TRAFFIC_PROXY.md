@@ -195,6 +195,6 @@ shardveil ss-export \
   --tag "ShardVeil-1C"
 ```
 
-> [!WARNING]
-> **Cloudflare 托管 Workers 反滥用实测提醒**：虽然 `workers/shardveil-cf-exit` 内置了 Entry 1C 代码且在本地 `wrangler dev` 实测仅 `22 ms`（64 KiB SHA-256 完整通过），但实测部署到 Cloudflare 官方托管 Workers 时，包含 Shadowsocks / `v2ray-plugin` 特征的脚本会触发 Cloudflare 自动扫描拦截（返回 `1101` / `522`）。因此在 **Cloudflare Free Plan 线上环境请使用 Entry 1B (`/ws`) 或 Entry 1A (R2 S3)**；如需运行标准 `ss://` 路径，推荐使用上述自建 **`shardveil ss-server` + Caddy/Nginx TLS**。
+> [!TIP]
+> **为什么 Entry 1C 运行在自建 `shardveil ss-server` 而不是 Cloudflare Workers？** 实测表明 Cloudflare 托管 Workers 的自动扫描机制会拦截 Shadowsocks / `v2ray-plugin` 代码（返回 `1101` / `522`）。因此 `workers/shardveil-cf-exit` 保持**纯净 `1A + 1B`** 部署（删除旧 Worker 重新部署纯净 `1A + 1B` 后即刻恢复正常），而标准 `ss://` 路径由单二进制自建 **`shardveil ss-server` + Caddy/Nginx TLS** 承载。
 

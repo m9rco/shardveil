@@ -66,7 +66,7 @@ jobs:
         run: npm run docs:verify
 
   cf-worker-exit:
-    name: Cloudflare Workers Triple-Entry Exit (Typecheck + Live 1A/1B/1C E2E)
+    name: Cloudflare Workers Dual-Entry Exit (Typecheck + Live 1A/1B E2E)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,7 @@ jobs:
       - name: Typecheck Worker TypeScript
         working-directory: workers/shardveil-cf-exit
         run: npm run typecheck
-      - name: Live Triple-Entry 1A (R2 S3) + 1B (Direct WS) + 1C (SS-over-WS) E2E
+      - name: Live Dual-Entry 1A (R2 S3 + ProxyExitDO) & 1B (Direct WS) E2E
         working-directory: workers/shardveil-cf-exit
         run: npm run test:e2e
 

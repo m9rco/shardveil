@@ -15,7 +15,6 @@
 import { CfExitEnv, ProxyExitDO } from "./r2_exit_do";
 import { deriveWorkerIdentity } from "./shardveil";
 import { constantTimeEqualStrings, verifySigV4Request } from "./sigv4";
-import { buildSsClientConfigs, handleSsWsExit, resolveSsPassword } from "./ss_ws_exit";
 import { handleWsExit } from "./ws_exit";
 
 export { ProxyExitDO };
@@ -133,32 +132,10 @@ async function handleIdentityEndpoint(request: Request, env: CfExitEnv): Promise
   });
 }
 
-async function handleSsConfigEndpoint(request: Request, env: CfExitEnv): Promise<Response> {
-  const expectedToken = (env.WORKER_TOKEN || env.S3_SECRET_KEY || "").trim();
-  const auth = request.headers.get("authorization") ?? "";
-  const provided = auth.toLowerCase().startsWith("bearer ")
-    ? auth.slice(7).trim()
-    : (request.headers.get("x-shardveil-token") ?? "").trim();
-
-  if (!expectedToken || !provided || !constantTimeEqualStrings(provided, expectedToken)) {
-    return new Response("Forbidden", { status: 403 });
-  }
-  const ssPassword = resolveSsPassword(env);
-  if (!ssPassword) {
-    return Response.json({ error: "SS_PASSWORD / WORKER_TOKEN not configured" }, { status: 503 });
-  }
-  const url = new URL(request.url);
-  const tls = url.protocol === "https:";
-  const port = url.port ? Number(url.port) : tls ? 443 : 80;
-  const ssPath = (env.SS_WS_PATH || "/ss").trim();
-  return Response.json(buildSsClientConfigs(url.hostname, port, tls, ssPath, ssPassword));
-}
-
 export default {
   async fetch(request: Request, env: CfExitEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const wsPath = (env.WS_PATH || "/ws").trim();
-    const ssWsPath = (env.SS_WS_PATH || "/ss").trim();
 
     // Health check
     if (url.pathname === "/_shardveil/healthz") {
@@ -168,7 +145,6 @@ export default {
         entries: {
           "1a_s3_r2_longpoll": `/${env.S3_BUCKET || "shardveil-r2"}/`,
           "1b_ws_direct": wsPath,
-          "1c_ss_ws": ssWsPath,
         },
       });
     }
@@ -178,19 +154,9 @@ export default {
       return handleIdentityEndpoint(request, env);
     }
 
-    // Authenticated Shadowsocks-over-WS (Entry 1C) client config & SIP002/SIP003 URI export
-    if (url.pathname === "/_shardveil/ss-config") {
-      return handleSsConfigEndpoint(request, env);
-    }
-
     // Entry 1B: Direct Stateless WebSocket Exit (`/ws`)
     if (url.pathname === wsPath) {
       return handleWsExit(request, env);
-    }
-
-    // Entry 1C: Standard Shadowsocks AEAD (`aes-256-gcm`) over WebSocket (`/ss`, v2ray-plugin compatible)
-    if (url.pathname === ssWsPath) {
-      return handleSsWsExit(request, env);
     }
 
     // Camouflage homepage for unauthenticated browser visits to `/`
