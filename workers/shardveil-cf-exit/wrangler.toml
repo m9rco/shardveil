@@ -1,0 +1,40 @@
+name = "shardveil-cf-exit"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+# Cloudflare R2 Bucket Binding (Entry 1A storage carrier — zero egress fees!)
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "shardveil-r2"
+preview_bucket_name = "shardveil-r2"
+
+# Free-Plan compatible SQLite-backed Durable Object for Entry 1A (R2 S3 Exit + Long-Poll .idex)
+[[durable_objects.bindings]]
+name = "PROXY_EXIT"
+class_name = "ProxyExitDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProxyExitDO"]
+
+[vars]
+# Logical S3 bucket name accepted on the path-style S3 gateway URL: `https://<worker>/<S3_BUCKET>/<key>`
+S3_BUCKET = "shardveil-r2"
+S3_REGION = "auto"
+# ShardVeil channel ID bound into channel_root_key derivation (must match `shardveil channel add <name>`)
+CHANNEL_ID = "cf-exit"
+# Optional namespace prefix (leave empty if client uses default `""`)
+CHANNEL_NAMESPACE = ""
+# Long-poll window (ms) for Entry 1A `GET .../proxy-s2c/.idex` with `If-None-Match` (max 25000)
+LONG_POLL_MS = "15000"
+# Block RFC1918 / loopback / link-local destinations ("true" recommended in production; set "false" only for local E2E testing)
+BLOCK_PRIVATE = "true"
+# Optional comma-separated host allowlist / denylist (exact or `*.example.com`)
+ALLOW_HOSTS = ""
+DENY_HOSTS = ""
+# Optional fallback ProxyIP (`host` or `host:port`) used when `connect()` hits Cloudflare-owned CDN IP restrictions
+FALLBACK_PROXY_IP = ""
+# Optional custom WebSocket path for Entry 1B (default `/ws`)
+WS_PATH = "/ws"
+# Optional camouflage homepage response when unauthenticated browsers visit `/`
+CAMOUFLAGE_TITLE = "Edge Telemetry Storage"

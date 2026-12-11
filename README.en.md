@@ -138,10 +138,14 @@ shardveil channel add ops \
 #   --no-encrypt                          # Plaintext mode (private-ACL buckets only)
 
 # 3. Covert Mixed Traffic Proxy (SOCKS5h Remote DNS + HTTP/HTTPS CONNECT on one port)
-shardveil proxy-server ops --block-private                      # Remote exit host
+shardveil proxy-server ops --block-private                      # Remote exit host (self-hosted exit)
 shardveil proxy-client ops --listen 127.0.0.1:10808             # Local mixed port
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h (zero DNS leak)
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS proxy
+
+# 3b. Serverless Exit with Zero VPS (Cloudflare Workers Free Plan + R2 Dual-Entry 1A+1B: workers/shardveil-cf-exit/)
+# cd workers/shardveil-cf-exit && ./deploy.sh
+# shardveil proxy-client --cf-worker wss://<your-worker>/ws --worker-token "$TOKEN" --listen 127.0.0.1:10808
 
 # 4. Fixed-Target SSH Tunnel & Messaging / File Drop (override --mode / --real-shards per command)
 shardveil tunnel-server ops --target 127.0.0.1:22

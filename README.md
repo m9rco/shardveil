@@ -140,10 +140,14 @@ shardveil channel add ops \
 #   --no-encrypt                          # 私有桶可选不加密（仅建议 Private ACL 桶）
 
 # 3. 混合流量代理（单端口自动支持 SOCKS5h 远端 DNS + HTTP/HTTPS CONNECT）
-shardveil proxy-server ops --block-private                      # 远端出口节点
+shardveil proxy-server ops --block-private                      # 远端出口节点（自备主机）
 shardveil proxy-client ops --listen 127.0.0.1:10808             # 本机入口端口
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h 零本地 DNS 泄露
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS 代理
+
+# 3b. 免 VPS 无服务器出口（Cloudflare Workers Free Plan + R2 双入口 1A+1B，见 workers/shardveil-cf-exit/）
+# cd workers/shardveil-cf-exit && ./deploy.sh
+# shardveil proxy-client --cf-worker wss://<your-worker>/ws --worker-token "$TOKEN" --listen 127.0.0.1:10808
 
 # 4. 固定目标 SSH 隧道 & 消息/文件（支持单次 --mode / --real-shards 覆盖）
 shardveil tunnel-server ops --target 127.0.0.1:22

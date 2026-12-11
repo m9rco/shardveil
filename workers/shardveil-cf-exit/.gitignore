@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+.deploy-credentials.env
+dist/
+*.log
+

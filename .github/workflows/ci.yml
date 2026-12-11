@@ -37,6 +37,7 @@ jobs:
           bash -n scripts/test-e2e.sh
           bash -n scripts/test-apple-parity.sh
           bash -n scripts/build-apple.sh
+          bash -n workers/shardveil-cf-exit/deploy.sh
           pwsh -NoProfile -Command '
             $tokens = $null
             $errors = $null
@@ -63,6 +64,30 @@ jobs:
       - name: Sync docs & verify static build
         working-directory: site
         run: npm run docs:verify
+
+  cf-worker-exit:
+    name: Cloudflare Workers Dual-Entry Exit (Typecheck + Live 1A/1B E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: workers/shardveil-cf-exit/package-lock.json
+      - name: Build Rust shardveil binary
+        run: cargo build --locked --bin shardveil
+      - name: Install Worker dependencies
+        working-directory: workers/shardveil-cf-exit
+        run: npm ci
+      - name: Typecheck Worker TypeScript
+        working-directory: workers/shardveil-cf-exit
+        run: npm run typecheck
+      - name: Live Dual-Entry 1A (R2 S3 + ProxyExitDO) & 1B (WebSocket) E2E
+        working-directory: workers/shardveil-cf-exit
+        run: npm run test:e2e
 
   build-linux:
     name: Build Linux (${{ matrix.label }})

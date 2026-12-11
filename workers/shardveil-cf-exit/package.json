@@ -1,0 +1,18 @@
+{
+  "name": "shardveil-cf-exit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dual-entry Cloudflare Workers + R2 Serverless Exit for ShardVeil (1A: R2 S3 Gateway + Long-Poll DO, 1B: Direct WebSocket TCP Exit)",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8787",
+    "dev:remote": "wrangler dev --remote --port 8787",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "node test/e2e-local.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250408.0",
+    "typescript": "^5.8.2",
+    "wrangler": "^4.10.0"
+  }
+}

@@ -98,3 +98,52 @@ Combine with `--max-mb-per-min 32` to enforce a hard 60-second sliding byte budg
 | Remote DNS | Built-in (zero local DNS leak) | Resolves `--target` only |
 | Egress Policy | `--block-private`, `--allow-host`, `--deny-host` | Single pinned target |
 | OS Background Service | `shardveil install-service ops --proxy-server` | `shardveil install-service ops --tunnel-target 127.0.0.1:22` |
+
+---
+
+## Serverless Exit (No VPS): Cloudflare Workers + R2 Dual-Entry (`1A + 1B`)
+
+If you do not want to rent a VPS to host `proxy-server`, ShardVeil ships a complete, locally testable (`wrangler dev`) and one-command deployable **Cloudflare Free Plan (\$0/mo)** dual-entry serverless exit in [`workers/shardveil-cf-exit/`](https://github.com/m9rco/shardveil/tree/main/workers/shardveil-cf-exit).
+
+One Worker serves two independent exits side by side:
+
+| Entry | Endpoint / Protocol | Architecture Highlights | Local `wrangler dev` RTT | Best For |
+| --- | --- | --- | --- | --- |
+| **1B · Direct WS Exit (Recommended)** | `wss://<worker>/ws` (Bearer token) | Stateless Worker + `cloudflare:sockets` 1:1 TCP tunnel, zero Durable Objects, 100k free streams/day | **22 ms** (64 KiB SHA-256 verified) | Everyday low-latency web, CLI & API browsing |
+| **1A · R2 S3 + Long-Poll (Pure S3 API)** | `https://<worker>/<bucket>/...` (SigV4 S3) | R2 storage + SQLite `ProxyExitDO` + instant `PUT .idex` wake + 15s `GET .idex` Long-Poll + auto-pruning (`≤ 10` objects) | **170 ms** (unmodified `proxy-client`) | Pure S3 REST transport & unified channel model |
+
+### Local `wrangler dev` E2E & One-Command Deploy
+
+```sh
+cd workers/shardveil-cf-exit
+npm install
+
+# 1. Automated local E2E verifying BOTH 1B WebSocket + 1A R2 S3 + auth guards with the real Rust binary
+npm run test:e2e
+
+# 2. One-command deploy to Cloudflare Free Plan + R2 (creates bucket, uploads secrets, prints 1A/1B commands)
+./deploy.sh
+```
+
+### Client Commands
+
+```sh
+# Entry 1B (recommended for everyday low-latency browsing):
+shardveil proxy-client \
+  --cf-worker "wss://<your-worker-or-custom-domain>/ws" \
+  --worker-token "$SHARDVEIL_WORKER_TOKEN" \
+  --listen 127.0.0.1:10808
+
+# Entry 1A (unmodified S3 client using --mode direct --no-encrypt):
+shardveil channel add cf-exit \
+  --provider custom --endpoint "https://<your-worker-or-custom-domain>" \
+  --bucket shardveil-r2 --region auto \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --peer "shardveil-v1 <WORKER_PUB>" --mode direct --no-encrypt
+shardveil proxy-client cf-exit --listen 127.0.0.1:10809
+```
+
+> [!NOTE]
+> - **Trust boundary**: In serverless exit mode, Cloudflare's edge worker terminates the tunnel; destination HTTPS sites remain protected end-to-end by TLS.
+> - **Platform constraints**: `cloudflare:sockets` supports TCP only (no UDP or port 25 SMTP) and restricts connecting directly to Cloudflare-proxied CDN IPs (configure `FALLBACK_PROXY_IP` if needed). Bind a custom domain in the Cloudflare Dashboard if `*.workers.dev` is restricted in your network.
+

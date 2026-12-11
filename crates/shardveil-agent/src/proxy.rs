@@ -14,6 +14,7 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose};
+use futures_util::{SinkExt, StreamExt};
 use shardveil_core::transport::ShardVeilChannel;
 use shardveil_core::u5sv1::MessageKind;
 use std::collections::HashMap;
@@ -25,8 +26,12 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::{debug, info, warn};
 use url::Url;
+
+const WS_OPEN_VERSION: u8 = 0x01;
 
 const OP_DATA: u8 = 0x02;
 const OP_CLOSE: u8 = 0x03;
@@ -364,6 +369,361 @@ pub async fn run_proxy_client(
     tx_task.abort();
     rx_task.abort();
     Ok(())
+}
+
+/// Normalize a user-supplied Cloudflare Worker endpoint (`https://...`, `http://...`, `wss://...`,
+/// or `ws://...`) into a ready-to-dial WebSocket URL, defaulting empty/root paths to `/ws`.
+pub fn normalize_cf_worker_ws_url(raw: &str) -> Result<String> {
+    let mut parsed =
+        Url::parse(raw.trim()).with_context(|| format!("invalid --cf-worker URL '{raw}'"))?;
+    match parsed.scheme() {
+        "wss" | "ws" => {}
+        "https" => {
+            parsed
+                .set_scheme("wss")
+                .map_err(|_| anyhow!("failed to convert https:// to wss://"))?;
+        }
+        "http" => {
+            parsed
+                .set_scheme("ws")
+                .map_err(|_| anyhow!("failed to convert http:// to ws://"))?;
+        }
+        other => {
+            bail!(
+                "unsupported --cf-worker URL scheme '{other}'; use wss://, ws://, https://, or http://"
+            );
+        }
+    }
+    if parsed.path().is_empty() || parsed.path() == "/" {
+        parsed.set_path("/ws");
+    }
+    Ok(parsed.to_string())
+}
+
+/// Encode an Entry 1B binary WebSocket Open Frame:
+/// `[0x01, host_len_u16_be, host_utf8, port_u16_be, optional_early_data...]`.
+fn encode_ws_open_frame(host: &str, port: u16, early_data: &[u8]) -> Result<Vec<u8>> {
+    let hb = host.as_bytes();
+    ensure!(
+        !hb.is_empty() && hb.len() <= u16::MAX as usize,
+        "invalid target host length"
+    );
+    let mut out = Vec::with_capacity(1 + 2 + hb.len() + 2 + early_data.len());
+    out.push(WS_OPEN_VERSION);
+    out.extend_from_slice(&(hb.len() as u16).to_be_bytes());
+    out.extend_from_slice(hb);
+    out.extend_from_slice(&port.to_be_bytes());
+    out.extend_from_slice(early_data);
+    Ok(out)
+}
+
+/// Run the local mixed SOCKS5 + HTTP/HTTPS proxy listener over a Cloudflare Workers Entry 1B
+/// direct stateless WebSocket exit (`wss://<worker>/ws`, Bearer token auth).
+pub async fn run_proxy_client_cf_worker(
+    worker_url: String,
+    worker_token: String,
+    listen_addr: SocketAddr,
+    auth: Option<ProxyAuth>,
+) -> Result<()> {
+    let ws_url = normalize_cf_worker_ws_url(&worker_url)?;
+    let token = worker_token.trim().to_string();
+    ensure!(
+        !token.is_empty(),
+        "--worker-token (or SHARDVEIL_WORKER_TOKEN) is required with --cf-worker"
+    );
+
+    let listener = TcpListener::bind(listen_addr)
+        .await
+        .with_context(|| format!("bind proxy-client on {listen_addr}"))?;
+    let bound = listener.local_addr().unwrap_or(listen_addr);
+
+    info!(
+        listen = %bound,
+        worker = %ws_url,
+        auth_enabled = auth.is_some(),
+        "ShardVeil Cloudflare Worker Entry 1B proxy (Mixed SOCKS5 + HTTP/HTTPS) listening"
+    );
+    println!("ShardVeil Cloudflare Worker Direct WS Proxy (Entry 1B) listening on {bound}");
+    println!("  Worker Exit        : {ws_url}");
+    println!("  SOCKS5 (remote DNS): export ALL_PROXY=socks5h://{bound}");
+    println!("  HTTP / HTTPS Proxy : export HTTPS_PROXY=http://{bound} HTTP_PROXY=http://{bound}");
+
+    let (out_tx, out_rx) = mpsc::channel::<ProxyFrame>(512);
+    let streams: StreamMap = Arc::new(Mutex::new(HashMap::new()));
+    let pending_acks: AckMap = Arc::new(Mutex::new(HashMap::new()));
+    let next_id = Arc::new(AtomicU32::new(1));
+    let auth_arc = auth.map(Arc::new);
+
+    let dispatcher_task = tokio::spawn(run_cf_worker_dispatcher(
+        Arc::new(ws_url),
+        Arc::new(token),
+        out_rx,
+        Arc::clone(&streams),
+        Arc::clone(&pending_acks),
+    ));
+
+    loop {
+        tokio::select! {
+            accept_res = listener.accept() => {
+                let (socket, peer_addr) = accept_res?;
+                let stream_id = next_id.fetch_add(1, Ordering::Relaxed);
+                let out_tx_c = out_tx.clone();
+                let streams_c = Arc::clone(&streams);
+                let acks_c = Arc::clone(&pending_acks);
+                let auth_c = auth_arc.clone();
+
+                tokio::spawn(async move {
+                    if let Err(e) = handle_local_proxy_connection(
+                        stream_id,
+                        socket,
+                        peer_addr,
+                        out_tx_c,
+                        streams_c,
+                        acks_c,
+                        auth_c,
+                    )
+                    .await
+                    {
+                        debug!(stream_id, peer = %peer_addr, error = %e, "local CF Worker proxy stream closed");
+                    }
+                });
+            }
+            _ = tokio::signal::ctrl_c() => {
+                info!("Stopping CF Worker proxy-client...");
+                break;
+            }
+        }
+    }
+
+    dispatcher_task.abort();
+    Ok(())
+}
+
+async fn run_cf_worker_dispatcher(
+    ws_url: Arc<String>,
+    worker_token: Arc<String>,
+    mut out_rx: mpsc::Receiver<ProxyFrame>,
+    streams: StreamMap,
+    pending_acks: AckMap,
+) {
+    let mut ws_writers: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
+
+    while let Some(frame) = out_rx.recv().await {
+        match frame.op {
+            OP_PROXY_OPEN => {
+                let (host, port) = match decode_open_target(&frame.payload) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        if let Some(ack_tx) = pending_acks.lock().await.remove(&frame.stream_id) {
+                            let _ = ack_tx.send((STATUS_GENERAL_FAILURE, e.to_string()));
+                        }
+                        continue;
+                    }
+                };
+                let (ws_tx, ws_rx) = mpsc::channel::<Vec<u8>>(256);
+                ws_writers.insert(frame.stream_id, ws_tx);
+
+                let url_c = Arc::clone(&ws_url);
+                let tok_c = Arc::clone(&worker_token);
+                let streams_c = Arc::clone(&streams);
+                let acks_c = Arc::clone(&pending_acks);
+                let sid = frame.stream_id;
+
+                tokio::spawn(async move {
+                    run_cf_worker_stream(sid, url_c, tok_c, host, port, ws_rx, streams_c, acks_c)
+                        .await;
+                });
+            }
+            OP_DATA => {
+                if let Some(tx) = ws_writers.get(&frame.stream_id).cloned()
+                    && tx.send(frame.payload).await.is_err()
+                {
+                    ws_writers.remove(&frame.stream_id);
+                }
+            }
+            OP_CLOSE => {
+                ws_writers.remove(&frame.stream_id);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cf_worker_stream(
+    stream_id: u32,
+    ws_url: Arc<String>,
+    worker_token: Arc<String>,
+    host: String,
+    port: u16,
+    mut ws_rx: mpsc::Receiver<Vec<u8>>,
+    streams: StreamMap,
+    pending_acks: AckMap,
+) {
+    let deliver_ack = |acks: &AckMap, status: u8, msg: String| {
+        let acks = Arc::clone(acks);
+        async move {
+            if let Some(tx) = acks.lock().await.remove(&stream_id) {
+                let _ = tx.send((status, msg));
+            }
+        }
+    };
+
+    let mut req = match ws_url.as_str().into_client_request() {
+        Ok(r) => r,
+        Err(e) => {
+            deliver_ack(
+                &pending_acks,
+                STATUS_GENERAL_FAILURE,
+                format!("invalid WS request: {e}"),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+    let auth_val = match http::HeaderValue::from_str(&format!("Bearer {}", worker_token.as_str())) {
+        Ok(v) => v,
+        Err(e) => {
+            deliver_ack(
+                &pending_acks,
+                STATUS_GENERAL_FAILURE,
+                format!("invalid worker token header: {e}"),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+    req.headers_mut()
+        .insert(http::header::AUTHORIZATION, auth_val);
+
+    let ws_stream = match tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    {
+        Ok(Ok((ws, _resp))) => ws,
+        Ok(Err(e)) => {
+            warn!(stream_id, target = %format!("{host}:{port}"), error = %e, "CF Worker WS connect failed");
+            deliver_ack(
+                &pending_acks,
+                STATUS_HOST_UNREACHABLE,
+                format!("worker connect failed: {e}"),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+        Err(_) => {
+            deliver_ack(
+                &pending_acks,
+                STATUS_HOST_UNREACHABLE,
+                "worker connect timeout".into(),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+
+    let (mut ws_sink, mut ws_source) = ws_stream.split();
+
+    let open_frame = match encode_ws_open_frame(&host, port, &[]) {
+        Ok(f) => f,
+        Err(e) => {
+            deliver_ack(&pending_acks, STATUS_GENERAL_FAILURE, e.to_string()).await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+
+    if let Err(e) = ws_sink.send(WsMessage::Binary(open_frame.into())).await {
+        deliver_ack(
+            &pending_acks,
+            STATUS_HOST_UNREACHABLE,
+            format!("WS open send failed: {e}"),
+        )
+        .await;
+        streams.lock().await.remove(&stream_id);
+        return;
+    }
+
+    // Await first binary ACK frame from Worker
+    let ack_res = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(item) = ws_source.next().await {
+            match item {
+                Ok(WsMessage::Binary(bytes)) => return Ok(decode_open_ack(&bytes)),
+                Ok(WsMessage::Ping(p)) => {
+                    let _ = ws_sink.send(WsMessage::Pong(p)).await;
+                }
+                Ok(WsMessage::Close(_)) => {
+                    return Err(anyhow!("worker closed WebSocket before ACK"));
+                }
+                Ok(_) => {}
+                Err(e) => return Err(anyhow!("WS read error awaiting ACK: {e}")),
+            }
+        }
+        Err(anyhow!("worker EOF before ACK"))
+    })
+    .await;
+
+    let (status, msg) = match ack_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => (STATUS_HOST_UNREACHABLE, e.to_string()),
+        Err(_) => (STATUS_HOST_UNREACHABLE, "worker ACK timeout".into()),
+    };
+
+    deliver_ack(&pending_acks, status, msg).await;
+    if status != STATUS_OK {
+        let _ = ws_sink.close().await;
+        streams.lock().await.remove(&stream_id);
+        return;
+    }
+
+    // Bidirectional TCP <-> WebSocket pump
+    loop {
+        tokio::select! {
+            maybe_out = ws_rx.recv() => {
+                match maybe_out {
+                    Some(data) => {
+                        if ws_sink.send(WsMessage::Binary(data.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        let _ = ws_sink.close().await;
+                        break;
+                    }
+                }
+            }
+            maybe_in = ws_source.next() => {
+                match maybe_in {
+                    Some(Ok(WsMessage::Binary(bytes))) => {
+                        let tx = streams.lock().await.get(&stream_id).cloned();
+                        if let Some(tx) = tx {
+                            if tx.send(bytes.to_vec()).await.is_err() {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Ping(p))) => {
+                        if ws_sink.send(WsMessage::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    streams.lock().await.remove(&stream_id);
 }
 
 /// Run the remote covert traffic proxy exit server (`proxy-server`).
@@ -1276,5 +1636,29 @@ mod tests {
         let b64 = general_purpose::STANDARD.encode("alice:s3cr3t");
         assert!(auth.verify_basic_header(&format!("Basic {b64}")));
         assert!(!auth.verify_basic_header("Basic d3Jvbmc6d3Jvbmc="));
+    }
+
+    #[test]
+    fn cf_worker_url_normalization_and_open_frame_format() {
+        assert_eq!(
+            normalize_cf_worker_ws_url("https://exit.example.com").unwrap(),
+            "wss://exit.example.com/ws"
+        );
+        assert_eq!(
+            normalize_cf_worker_ws_url("http://127.0.0.1:8787/").unwrap(),
+            "ws://127.0.0.1:8787/ws"
+        );
+        assert_eq!(
+            normalize_cf_worker_ws_url("wss://exit.example.com/custom").unwrap(),
+            "wss://exit.example.com/custom"
+        );
+        assert!(normalize_cf_worker_ws_url("ftp://bad.example.com").is_err());
+
+        let frame = encode_ws_open_frame("api.github.com", 443, b"GET /").unwrap();
+        assert_eq!(frame[0], WS_OPEN_VERSION);
+        assert_eq!(u16::from_be_bytes([frame[1], frame[2]]), 14);
+        assert_eq!(&frame[3..17], b"api.github.com");
+        assert_eq!(u16::from_be_bytes([frame[17], frame[18]]), 443);
+        assert_eq!(&frame[19..], b"GET /");
     }
 }

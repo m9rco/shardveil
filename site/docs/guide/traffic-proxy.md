@@ -102,3 +102,52 @@ curl -x http://alice:strong-pass@127.0.0.1:10808 https://ifconfig.me
 | 远端 DNS 解析 | 原生支持（零本地 DNS 泄露） | 仅解析 `--target` |
 | 出口策略 | `--block-private` / `--allow-host` / `--deny-host` | 固定单一目标 |
 | 后台常驻服务 | `shardveil install-service ops --proxy-server` | `shardveil install-service ops --tunnel-target 127.0.0.1:22` |
+
+---
+
+## 免 VPS：Cloudflare Workers + R2 双入口无服务器出口（`1A + 1B`）
+
+如果你不想自购海外 VPS 运行 `proxy-server`，仓库内置了完整可本地 `wrangler dev` 实测、且支持一键部署到 **Cloudflare Free Plan（\$0/月）** 的双入口无服务器出口工程：[`workers/shardveil-cf-exit/`](https://github.com/m9rco/shardveil/tree/main/workers/shardveil-cf-exit)。
+
+同一个 Worker 同时提供两套独立入口：
+
+| 入口 | 传输路径 | 架构特点 | 本地 `wrangler dev` 实测 RTT | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **1B · Direct WS Exit（推荐日常上网）** | `wss://<worker>/ws`（Bearer Token） | 无状态 Worker + `cloudflare:sockets` 1:1 TCP 隧道，零 Durable Object，10 万条免费流/天 | **22 ms**（64 KiB SHA-256 校验通过） | 浏览器、CLI、API 低延迟日常代理 |
+| **1A · R2 S3 + Long-Poll（纯 S3 协议）** | `https://<worker>/<bucket>/...`（标准 SigV4 S3） | R2 落盘 + SQLite `ProxyExitDO` + `PUT .idex` 实时唤醒 + 15s `GET .idex` Long-Poll + 自动清理（桶内 `≤ 10` 对象） | **170 ms**（原版 `proxy-client` 零改动直连） | 网络仅放行标准 S3 REST API 或需统一 S3 通道模型 |
+
+### 一键本地实测（`wrangler dev`）与一键部署
+
+```sh
+cd workers/shardveil-cf-exit
+npm install
+
+# 1. 本地全自动端到端实测（同时验证 1B WebSocket + 1A R2 S3 + 鉴权/伪装页，使用真实 Rust shardveil 二进制）
+npm run test:e2e
+
+# 2. 一键部署到 Cloudflare Workers Free Plan + R2（自动建桶、生成并写入密钥、输出 1A/1B 客户端命令）
+./deploy.sh
+```
+
+### 客户端接入命令
+
+```sh
+# 入口 1B（推荐日常低延迟上网）：
+shardveil proxy-client \
+  --cf-worker "wss://<your-worker-or-custom-domain>/ws" \
+  --worker-token "$SHARDVEIL_WORKER_TOKEN" \
+  --listen 127.0.0.1:10808
+
+# 入口 1A（原版 S3 协议客户端零改动直连，使用 --mode direct --no-encrypt）：
+shardveil channel add cf-exit \
+  --provider custom --endpoint "https://<your-worker-or-custom-domain>" \
+  --bucket shardveil-r2 --region auto \
+  --access-key "$S3_AK" --secret-key "$S3_SK" \
+  --peer "shardveil-v1 <WORKER_PUB>" --mode direct --no-encrypt
+shardveil proxy-client cf-exit --listen 127.0.0.1:10809
+```
+
+> [!NOTE]
+> - **安全边界**：无服务器出口模式中，代理出口位于 Cloudflare 边缘节点（而非你的私密服务器）；目标 HTTPS 站点仍由 TLS 端到端保护。
+> - **平台限制**：`cloudflare:sockets` 仅支持 TCP（不含 UDP/SMTP 25），且默认限制直连 Cloudflare 自家 CDN IP（可按需配置 `FALLBACK_PROXY_IP` 回退）；若 `*.workers.dev` 受限，建议在 Cloudflare Dashboard 绑定自定义二级域名。
+

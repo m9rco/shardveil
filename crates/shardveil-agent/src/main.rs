@@ -236,9 +236,16 @@ enum Commands {
     },
 
     /// Run a local mixed SOCKS5 + HTTP/HTTPS traffic proxy listener (`127.0.0.1:10808`).
+    /// Supports both S3-backed channels (`<channel>`) and Cloudflare Workers Entry 1B (`--cf-worker`).
     ProxyClient {
-        /// Configured channel name.
-        channel: String,
+        /// Configured S3 channel name (omit when using `--cf-worker`).
+        channel: Option<String>,
+        /// Cloudflare Worker Entry 1B WebSocket endpoint (e.g. `wss://exit.example.com/ws`).
+        #[arg(long = "cf-worker")]
+        cf_worker: Option<String>,
+        /// Bearer token for `--cf-worker` authentication (or set `SHARDVEIL_WORKER_TOKEN`).
+        #[arg(long = "worker-token", env = "SHARDVEIL_WORKER_TOKEN")]
+        worker_token: Option<String>,
         /// Local mixed proxy listen address (auto-detects SOCKS5 & HTTP/HTTPS CONNECT).
         #[arg(long, default_value = "127.0.0.1:10808")]
         listen: SocketAddr,
@@ -997,6 +1004,8 @@ async fn main() -> Result<()> {
 
         Commands::ProxyClient {
             channel,
+            cf_worker,
+            worker_token,
             listen,
             auth,
             mode,
@@ -1004,15 +1013,30 @@ async fn main() -> Result<()> {
             no_encrypt,
             pacing,
         } => {
+            let parsed_auth = auth.as_deref().map(proxy::ProxyAuth::parse).transpose()?;
+            if let Some(worker_url) = cf_worker {
+                let token = worker_token.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--worker-token <TOKEN> (or SHARDVEIL_WORKER_TOKEN env) is required with --cf-worker"
+                    )
+                })?;
+                proxy::run_proxy_client_cf_worker(worker_url, token, listen, parsed_auth).await?;
+                return Ok(());
+            }
+
+            let channel_name = channel.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "provide either a configured <channel> name or --cf-worker <wss://.../ws>"
+                )
+            })?;
             let kp = load_identity()?;
-            let profile = load_channel(&channel)?;
+            let profile = load_channel(&channel_name)?;
             let mode_ov = mode.as_deref().map(OperationMode::parse).transpose()?;
             let enc_ov = resolve_encryption_override(encryption.as_deref(), no_encrypt)?;
             let pacing_ov = pacing
                 .as_deref()
                 .map(|p| PacingProfile::parse(p).map(PacingProfile::into_config))
                 .transpose()?;
-            let parsed_auth = auth.as_deref().map(proxy::ProxyAuth::parse).transpose()?;
             let base_ns = profile.namespace.trim_matches('/');
             let c2s_ns = join_ns(base_ns, "proxy-c2s");
             let s2c_ns = join_ns(base_ns, "proxy-s2c");

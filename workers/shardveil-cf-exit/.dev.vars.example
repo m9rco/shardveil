@@ -1,0 +1,20 @@
+# Copy to `.dev.vars` for local `npm run dev` (`wrangler dev`) testing.
+# In production, set these securely via `wrangler secret put <NAME>` (or run `./deploy.sh`).
+
+# S3 SigV4 credentials for Entry 1A (must match `shardveil channel add --access-key ... --secret-key ...`)
+S3_ACCESS_KEY=AKIA_SHARDVEIL_LOCAL
+S3_SECRET_KEY=SECRET_SHARDVEIL_LOCAL_KEY_2026
+
+# Bearer token for Entry 1B (`shardveil proxy-client --cf-worker ws://127.0.0.1:8787/ws --worker-token ...`)
+# If omitted, falls back to S3_SECRET_KEY.
+WORKER_TOKEN=SHARDVEIL_WS_LOCAL_TOKEN_2026
+
+# 32-byte base64 master seed for the Worker's ShardVeil Ed25519 + X25519 identity (Entry 1A)
+# Generate with: `openssl rand -base64 32`
+WORKER_MASTER_SEED_B64=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+
+# Client's ShardVeil public identity line (`shardveil-v1 <base64>` from `shardveil fingerprint`) for Entry 1A
+CLIENT_PEER_IDENTITY=
+
+# Optional local dev override: allow dialing 127.0.0.1 test origins during local `wrangler dev` E2E
+BLOCK_PRIVATE=false
