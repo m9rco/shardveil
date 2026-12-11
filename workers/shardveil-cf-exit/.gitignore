@@ -2,6 +2,7 @@ node_modules/
 .wrangler/
 .dev.vars
 .deploy-credentials.env
+.wrangler.deploy.toml
 dist/
 *.log
 

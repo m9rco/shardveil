@@ -43,6 +43,8 @@ fi
 
 S3_BUCKET="${S3_BUCKET:-shardveil-r2}"
 CHANNEL_ID="${CHANNEL_ID:-cf-exit}"
+WORKER_NAME="${WORKER_NAME:-shardveil-cf-exit}"
+DEPLOY_TOML="$SCRIPT_DIR/.wrangler.deploy.toml"
 
 rand_hex() {
   node -e "console.log(require('crypto').randomBytes($1).toString('hex'))"
@@ -69,7 +71,7 @@ if [ -z "${CLIENT_PEER_IDENTITY:-}" ]; then
   fi
 
   if [ -n "$SHARDVEIL_BIN" ]; then
-    DETECTED="$("$SHARDVEIL_BIN" fingerprint 2>/dev/null | awk -F'Public Line: ' '/Public Line:/{print $2; exit}' || true)"
+    DETECTED="$("$SHARDVEIL_BIN" fingerprint 2>/dev/null | awk -F'Public Line[[:space:]]*:[[:space:]]*' '/Public Line/{print $2; exit}' || true)"
     if [ -n "$DETECTED" ]; then
       CLIENT_PEER_IDENTITY="$DETECTED"
       log "Auto-detected local ShardVeil identity for Entry 1A: ${CLIENT_PEER_IDENTITY:0:32}..."
@@ -112,15 +114,30 @@ else
   warn "R2 bucket creation output: $CREATE_OUT"
 fi
 
-log "Deploying Worker first (required before setting secrets on a brand-new Worker)..."
-DEPLOY_OUT="$(npx wrangler deploy 2>&1)"
+# Render gitignored deploy config so custom S3_BUCKET / WORKER_NAME / CHANNEL_ID never dirty wrangler.toml
+node -e '
+const fs = require("fs");
+const [src, dst, workerName, bucket, channelId] = process.argv.slice(1);
+let toml = fs.readFileSync(src, "utf8");
+toml = toml.replace(/^name\s*=\s*"[^"]*"/m, `name = ${JSON.stringify(workerName)}`);
+toml = toml.replace(/^bucket_name\s*=\s*"[^"]*"/m, `bucket_name = ${JSON.stringify(bucket)}`);
+toml = toml.replace(/^S3_BUCKET\s*=\s*"[^"]*"/m, `S3_BUCKET = ${JSON.stringify(bucket)}`);
+toml = toml.replace(/^CHANNEL_ID\s*=\s*"[^"]*"/m, `CHANNEL_ID = ${JSON.stringify(channelId)}`);
+fs.writeFileSync(dst, toml, { mode: 0o600 });
+' "$SCRIPT_DIR/wrangler.toml" "$DEPLOY_TOML" "$WORKER_NAME" "$S3_BUCKET" "$CHANNEL_ID"
+
+log "Deploying Worker '${WORKER_NAME}' bound to R2 bucket '${S3_BUCKET}'..."
+if ! DEPLOY_OUT="$(npx wrangler deploy -c "$DEPLOY_TOML" 2>&1)"; then
+  printf '%s\n' "$DEPLOY_OUT" >&2
+  err "wrangler deploy failed. Verify your Cloudflare API token has 'Workers Scripts: Edit' and 'R2 Storage: Edit' permissions."
+fi
 printf '%s\n' "$DEPLOY_OUT"
 
 WORKER_URL="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[A-Za-z0-9._-]+\.workers\.dev' | head -n 1 || true)"
 if [ -n "${CUSTOM_DOMAIN:-}" ]; then
   BASE_HTTP_URL="https://${CUSTOM_DOMAIN#https://}"
 else
-  BASE_HTTP_URL="${WORKER_URL:-https://shardveil-cf-exit.<your-subdomain>.workers.dev}"
+  BASE_HTTP_URL="${WORKER_URL:-https://${WORKER_NAME}.<your-subdomain>.workers.dev}"
 fi
 BASE_WS_URL="${BASE_HTTP_URL/https:\/\//wss://}/ws"
 
@@ -129,7 +146,7 @@ if [ "${SKIP_SECRETS:-0}" != "1" ]; then
     local name="$1"
     local val="$2"
     if [ -n "$val" ]; then
-      printf '%s' "$val" | npx wrangler secret put "$name" >/dev/null
+      printf '%s' "$val" | npx wrangler secret put "$name" -c "$DEPLOY_TOML" >/dev/null
       log "  set secret: $name"
     fi
   }
