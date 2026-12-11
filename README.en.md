@@ -41,37 +41,45 @@
 
 ---
 
-## Real-World Benchmark (Single-Cloud · Tencent Cloud COS `ap-guangzhou`)
+## Real-World Benchmark (Single-Cloud · Private Tencent Cloud COS `ap-shanghai`)
 
-Measured with `--release` on a **single Tencent Cloud COS bucket (`ap-guangzhou`, virtual-host-style, AWS SigV4, warm TLS keep-alive, incompressible random payloads)** via [`s3_bench`](crates/shardveil-core/examples/s3_bench.rs):
+> 🔒 **Private Buckets Recommended (Private ACL)**: Every ShardVeil request uses `AWS4-HMAC-SHA256` SigV4 signing; unauthenticated public access gets `HTTP 403 Forbidden`, combining cloud IAM access control with zero-knowledge `U5SV1 + AONT + 8+4` sharding.
 
-### 1. Operation Mode Comparison (`1 KiB` incompressible payload · Single-Cloud COS)
+Measured with `--release` on a **single private Tencent Cloud COS bucket (`ap-shanghai`, virtual-host-style, AWS SigV4, warm TLS keep-alive, default auto-pruning enabled, incompressible random payloads)** via [`s3_bench`](crates/shardveil-core/examples/s3_bench.rs):
+
+### 1. Operation Mode Comparison (`1 KiB` incompressible payload · Private COS)
 
 | Mode (`--mode`) | Shards (`K+P+D`) | Per-Shard | Decoy Reads | Send P50 / Avg | Recv P50 / Avg | Total Wire | Best For |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `8 + 0 + 4` (`12`) | `288 B` | Skip (`-33%`) | **489 ms** / 602 ms | **302 ms** / 304 ms | `3.4 KiB` | **Traffic Proxy (SOCKS5/HTTP) & SSH tunnels** |
-| **`balanced`** *(default)* | `8 + 0 + 4` (`12`) | `4,128 B` | Full (`12`) | **781 ms** / 775 ms | **607 ms** / 610 ms | `48.4 KiB` | Everyday stealth, safety & latency balance |
-| **`resilient`** | `8 + 4 + 4` (`16`) | `4,128 B` | Full (`16`) | **911 ms** / 892 ms | **678 ms** / 688 ms | `64.5 KiB` | High loss healing / **multi-cloud outage extension** |
-| **`ghost`** | `8 + 0 + 4` (`12`) | `16,416 B` | Full (`12`) | **2,338 ms** / 2,334 ms | **1,882 ms** / 1,874 ms | `192.4 KiB` | Maximum stealth & traffic-analysis resistance |
+| **`turbo`** | `8 + 0 + 4` (`12`) | `288 B` | Skip (`-33%`) | **363 ms** / 361 ms | **229 ms** / 247 ms | `3.4 KiB` | **Traffic Proxy (SOCKS5/HTTP) & SSH tunnels** |
+| **`balanced`** *(default)* | `8 + 0 + 4` (`12`) | `4,128 B` | Full (`12`) | **735 ms** / 738 ms | **489 ms** / 484 ms | `48.4 KiB` | Everyday stealth, safety & latency balance |
+| **`resilient`** | `8 + 4 + 4` (`16`) | `4,128 B` | Full (`16`) | **751 ms** / 745 ms | **579 ms** / 580 ms | `64.5 KiB` | High loss healing / **multi-cloud outage extension** |
+| **`ghost`** | `8 + 0 + 4` (`12`) | `16,416 B` | Full (`12`) | **2,306 ms** / 2,230 ms | **1,726 ms** / 1,727 ms | `192.4 KiB` | Maximum stealth & traffic-analysis resistance |
 
-### 2. Payload Scaling & Effective Throughput (Single-Cloud COS · Incompressible Bytes)
+### 2. Payload Scaling & Effective Throughput (Private COS · Incompressible Bytes)
 
 | Mode | Payload | Send Avg | Recv Avg | Upload Rate | Download Rate | Wire Ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `1 KiB` | `433 ms` | `294 ms` | `2.3 KiB/s` | `3.4 KiB/s` | `3.38x` |
-| **`turbo`** | `32 KiB` | `498 ms` | `317 ms` | `64.3 KiB/s` | `101.1 KiB/s` | `1.54x` |
-| **`turbo`** | `256 KiB` | `544 ms` | `344 ms` | `470.9 KiB/s` | `744.4 KiB/s` | `1.50x` |
-| **`turbo`** | `1 MiB` | `686 ms` | `421 ms` | **`1.46 MiB/s`** | **`2.37 MiB/s`** | **`1.50x`** |
-| **`balanced`** | `32 KiB` | `786 ms` | `616 ms` | `40.7 KiB/s` | `51.9 KiB/s` | `1.54x` |
-| **`balanced`** | `256 KiB` | `825 ms` | `588 ms` | `310.2 KiB/s` | `435.5 KiB/s` | `1.50x` |
-| **`balanced`** | `1 MiB` | `980 ms` | `673 ms` | **`1.02 MiB/s`** | **`1.49 MiB/s`** | **`1.50x`** |
+| **`turbo`** | `1 KiB` | `355 ms` | `200 ms` | `2.8 KiB/s` | `5.0 KiB/s` | `3.38x` |
+| **`turbo`** | `32 KiB` | `409 ms` | `219 ms` | `78.3 KiB/s` | `146.4 KiB/s` | `1.54x` |
+| **`turbo`** | `256 KiB` | `569 ms` | `225 ms` | `450.1 KiB/s` | **`1.11 MiB/s`** | `1.50x` |
+| **`turbo`** | `1 MiB` | `556 ms` | `256 ms` | **`1.80 MiB/s`** | **`3.91 MiB/s`** | **`1.50x`** |
+| **`balanced`** | `32 KiB` | `721 ms` | `593 ms` | `44.4 KiB/s` | `54.0 KiB/s` | `1.54x` |
+| **`balanced`** | `256 KiB` | `939 ms` | `494 ms` | `272.5 KiB/s` | `517.7 KiB/s` | `1.50x` |
+| **`balanced`** | `1 MiB` | `861 ms` | `581 ms` | **`1.16 MiB/s`** | **`1.72 MiB/s`** | **`1.50x`** |
 
-### 3. Key Micro-Benchmarks
+### 3. Bounded Bucket Object Count (Auto-Pruning by Default) & Micro-Benchmarks
 
-- **Local CPU Pipeline (Apple Silicon `--release`)**: `1 KiB` seal+shard **`0.63 ms`** / open **`0.46 ms`**; `1 MiB` **`58.7 MB/s`** seal / **`73.0 MB/s`** open (`RS 8+4+4`: **`48.5 / 67.7 MB/s`**) — crypto is `< 1 ms` per message.
-- **Zero-Egress Idle `.idex` Poll (`If-None-Match` → `304 Not Modified`)**: **P50 `73.5 ms` / P95 `84.2 ms`** with **`0 B`** response body.
-- **Wire Amplification**: Converges to the exact **`1.50x`** theoretical `12/8` ratio at `>= 32 KiB` (even lower on compressible text/JSON via RFC 1951 DEFLATE).
-- **Live Mixed Traffic Proxy over COS (`turbo`)**: End-to-end `SOCKS5h` / `HTTP CONNECT` connection + HTTP response round-trip **`~3.3–3.4 s`** (two directional S3 commits for `OPEN`/`ACK` + `DATA`), while active streams sustain bulk throughput up to `1.46 / 2.37 MiB/s`.
+> **Objects never grow unbounded**: ShardVeil **auto-prunes expired shard epochs by default** (disable with `--keep-old-epochs`) via S3 batch `DeleteObjects` right after each `.idex` commit (with automatic per-object fallback), optionally paired with a cloud bucket lifecycle rule as a safety net.
+
+| Live Verification (Private COS `ap-shanghai`) | Measured Result | Notes |
+| --- | --- | --- |
+| **Anonymous public `GET .idex`** | **`HTTP 403 Forbidden`** | Private bucket blocks all public reads; SigV4 only |
+| **`U5SV1` single-pointer (4 commits)** | **`13 → 13 → 13 → 13` objects** | **Strict `O(1)` constant** (`12` shards + `1` `.idex`) |
+| **`SV5MP` 8-epoch ring (12 commits)** | **`13 → 109 → 109 → 109` objects** | **Strictly capped at `9 × 12 + 1 = 109`** from epoch #10 onward |
+| **Idle `.idex` poll (`304 Not Modified`)** | **P50 `48.4 ms` / P95 `58.2 ms`** | **`0 B`** response body — virtually zero idle egress cost |
+| **Local CPU Pipeline (Apple Silicon)** | `1 KiB`: `0.70 / 0.50 ms`; `1 MiB`: **`58.3 / 72.0 MB/s`** | `< 1 ms` local crypto overhead (`RS 8+4`: `48.5 / 67.6 MB/s`) |
+| **Live Mixed Traffic Proxy (COS `turbo`)** | `SOCKS5h` **`2.57 s`** / `HTTP CONNECT` **`2.93 s`** | Full 2-round S3 connect + HTTP reply; streaming hits `1.80 / 3.91 MiB/s` |
 
 <details>
 <summary>Reproduce this benchmark on your own S3 / COS / R2 bucket</summary>

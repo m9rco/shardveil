@@ -189,11 +189,20 @@ async fn main() -> Result<()> {
     let base_prefix =
         std::env::var("SHARDVEIL_BENCH_PREFIX").unwrap_or_else(|_| "shardveil-bench".into());
 
-    let run_id = format!("sv-bench-{}", chrono::Utc::now().timestamp());
-    let run_prefix = format!("{}/{}", base_prefix.trim_matches('/'), run_id);
+    let keep_objects = std::env::var("SHARDVEIL_BENCH_KEEP_OBJECTS").as_deref() == Ok("1");
+    let run_prefix = if let Ok(explicit) = std::env::var("SHARDVEIL_BENCH_EXPLICIT_PREFIX") {
+        explicit.trim_matches('/').to_string()
+    } else {
+        let run_id = format!("sv-bench-{}", chrono::Utc::now().timestamp());
+        if base_prefix.trim_matches('/').is_empty() {
+            run_id
+        } else {
+            format!("{}/{}", base_prefix.trim_matches('/'), run_id)
+        }
+    };
 
     println!(
-        "\n=== 2. Live Single-Cloud Benchmark: provider={provider:?}, region={region} (warm TLS keep-alive) ==="
+        "\n=== 2. Live Single-Cloud Benchmark: provider={provider:?}, region={region}, prefix={run_prefix} ==="
     );
 
     let s3_cfg = S3Config {
@@ -253,7 +262,7 @@ async fn main() -> Result<()> {
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
             pacing: bundle.pacing,
-            prune_old_epochs: false,
+            prune_old_epochs: true,
         };
         let tx_ch = ShardVeilChannel::new(s3_tx, alice.clone(), bob.public(), opts.clone())?;
         let rx_ch = ShardVeilChannel::new(s3_rx, bob.clone(), alice.public(), opts)?;
@@ -329,7 +338,7 @@ async fn main() -> Result<()> {
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
             pacing: bundle.pacing,
-            prune_old_epochs: false,
+            prune_old_epochs: true,
         };
         let tx_ch = ShardVeilChannel::new(s3_tx, alice.clone(), bob.public(), opts.clone())?;
         let rx_ch = ShardVeilChannel::new(s3_rx, bob.clone(), alice.public(), opts)?;
@@ -419,13 +428,106 @@ async fn main() -> Result<()> {
         avg(&poll_ms)
     );
 
-    // Cleanup all temporary benchmark objects (and any extra prefixes requested)
-    let mut deleted = cleanup_prefix(&cleanup_client, &run_prefix).await?;
-    if let Ok(extra) = std::env::var("SHARDVEIL_BENCH_CLEANUP_PREFIXES") {
-        for p in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            deleted += cleanup_prefix(&cleanup_client, p).await?;
+    // Benchmark D: Private Bucket Access Check + Bounded Object Count Auto-Pruning Proof
+    println!("\n--- 2D. Private Bucket Access Check & Bounded Object Count (Auto-Pruning) ---");
+    let anon_url = if s3_cfg.force_path_style {
+        format!(
+            "{}/{}/{}",
+            s3_cfg.endpoint.trim_end_matches('/'),
+            s3_cfg.bucket,
+            idex_key
+        )
+    } else {
+        let u = url::Url::parse(&s3_cfg.endpoint)?;
+        format!(
+            "{}://{}.{}/{}",
+            u.scheme(),
+            s3_cfg.bucket,
+            u.host_str().unwrap_or_default(),
+            idex_key
+        )
+    };
+    let anon_status = reqwest::Client::new().get(&anon_url).send().await?.status();
+    println!(
+        "Anonymous unauthenticated GET .idex -> HTTP {anon_status} (expected 403 on private bucket)"
+    );
+
+    // D1: U5SV1 single-pointer magic across 4 commits -> stays constant at 13 objects!
+    let u5_ns = format!("{run_prefix}/demo-u5sv1-fixed13");
+    let mut u5_opts = ChannelOptions::new("demo-u5sv1", &u5_ns);
+    u5_opts.geometry = OperationMode::Turbo.resolve().geometry;
+    u5_opts.pacing = OperationMode::Turbo.resolve().pacing;
+    u5_opts.idex_magic = Some(shardveil_core::idex::IdexMagic::U5sv1);
+    u5_opts.prune_old_epochs = true;
+    let u5_ch = ShardVeilChannel::new(
+        S3Client::with_rate_config(s3_cfg.clone(), OperationMode::Turbo.resolve().rate)?,
+        alice.clone(),
+        bob.public(),
+        u5_opts,
+    )?;
+    for ep in 1..=4u64 {
+        u5_ch
+            .send(
+                MessageKind::Text,
+                format!("Private COS U5SV1 fixed-13 demo message #{ep}").as_bytes(),
+                vec![],
+            )
+            .await?;
+        let cnt = cleanup_client
+            .list_objects_v2(Some(&format!("{u5_ns}/")), None, Some(1000), None)
+            .await?
+            .objects
+            .len();
+        println!(
+            "  [U5SV1 single-pointer] after epoch #{ep}: live bucket objects = {cnt} (constant 12 shards + 1 .idex)"
+        );
+    }
+
+    // D2: SV5MP 8-history sliding-window ring across 12 commits -> caps at exact 109 objects (9 * 12 + 1)!
+    let ring_ns = format!("{run_prefix}/demo-sv5mp-window109");
+    let mut ring_opts = ChannelOptions::new("demo-sv5mp", &ring_ns);
+    ring_opts.geometry = OperationMode::Turbo.resolve().geometry;
+    ring_opts.pacing = OperationMode::Turbo.resolve().pacing;
+    ring_opts.idex_magic = Some(shardveil_core::idex::IdexMagic::Sv5mp);
+    ring_opts.prune_old_epochs = true;
+    let ring_ch = ShardVeilChannel::new(
+        S3Client::with_rate_config(s3_cfg.clone(), OperationMode::Turbo.resolve().rate)?,
+        alice.clone(),
+        bob.public(),
+        ring_opts,
+    )?;
+    for ep in 1..=12u64 {
+        ring_ch
+            .send(
+                MessageKind::Text,
+                format!("Private COS SV5MP sliding-window demo message #{ep}").as_bytes(),
+                vec![],
+            )
+            .await?;
+        if matches!(ep, 1 | 9 | 10 | 11 | 12) {
+            let cnt = cleanup_client
+                .list_objects_v2(Some(&format!("{ring_ns}/")), None, Some(1000), None)
+                .await?
+                .objects
+                .len();
+            println!(
+                "  [SV5MP 8-ring window]  after epoch #{ep:>2}: live bucket objects = {cnt} (bounded <= 9*12 + 1 = 109)"
+            );
         }
     }
-    println!("\nCleaned up {deleted} temporary benchmark objects from cloud bucket.");
+
+    if keep_objects {
+        println!(
+            "\nSHARDVEIL_BENCH_KEEP_OBJECTS=1 set — keeping all interactive demo objects under '{run_prefix}/' for inspection."
+        );
+    } else {
+        let mut deleted = cleanup_prefix(&cleanup_client, &run_prefix).await?;
+        if let Ok(extra) = std::env::var("SHARDVEIL_BENCH_CLEANUP_PREFIXES") {
+            for p in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                deleted += cleanup_prefix(&cleanup_client, p).await?;
+            }
+        }
+        println!("\nCleaned up {deleted} temporary benchmark objects from cloud bucket.");
+    }
     Ok(())
 }

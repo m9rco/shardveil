@@ -86,7 +86,7 @@ pub struct ChannelProfile {
     pub routing_policy: RoutingPolicy,
     #[serde(default)]
     pub extra_buckets: Vec<ExtraBucketProfile>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub prune_old_epochs: bool,
 }
 

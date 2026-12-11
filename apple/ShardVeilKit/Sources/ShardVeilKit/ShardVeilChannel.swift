@@ -17,7 +17,7 @@ public struct ChannelOptions: Sendable {
         mode: OperationMode = .balanced,
         codebook: Codebook = .builtin,
         idexMagic: IdexMagic? = nil,
-        pruneOldEpochs: Bool = false
+        pruneOldEpochs: Bool = true
     ) {
         let bundle = mode.bundle
         self.channelId = channelId
@@ -274,6 +274,37 @@ public final class ShardVeilChannel: Sendable {
                 }
                 try? await Task.sleep(nanoseconds: options.pacing.sampleRetryBackoffNs(attempt: casAttempt))
                 continue
+            }
+
+            // Bounded bucket hygiene: delete shard batches evicted outside the `.idex` sliding window
+            if options.pruneOldEpochs, let pdoc = prevDoc {
+                let retainedMin = nextDoc.history.first?.epoch ?? nextDoc.current.epoch
+                var perBucketPrune: [Int: [String]] = [:]
+                let priorCommits = pdoc.history + [pdoc.current]
+                for old in priorCommits where old.epoch < retainedMin {
+                    let oldSched = deriveEpochScheduleKey(
+                        channelRootKey: channelRootKey,
+                        channelId: options.channelId,
+                        epoch: old.epoch,
+                        envelopeId: Data(old.envelope_id),
+                        mixSalt: Data(old.mix_salt)
+                    )
+                    if let oldSlots = try? planEpochSlots(
+                        geometry: old.geometry,
+                        codebook: options.codebook,
+                        scheduleKey: oldSched,
+                        namespace: options.namespace,
+                        epoch: old.epoch
+                    ) {
+                        let oldRoutes = router.routeSlots(scheduleKey: oldSched, epoch: old.epoch, slots: oldSlots)
+                        for slot in oldSlots {
+                            perBucketPrune[oldRoutes[Int(slot.slotIndex)], default: []].append(slot.s3Key)
+                        }
+                    }
+                }
+                for (bIdx, keys) in perBucketPrune {
+                    try? await router.targets[bIdx].s3.deleteObjects(keys: keys)
+                }
             }
 
             return SendReceipt(

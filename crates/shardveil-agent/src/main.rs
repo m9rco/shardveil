@@ -326,9 +326,12 @@ struct ChannelAddArgs {
     /// Multi-bucket horizontal shard routing policy (keyed-spread, round-robin, weighted).
     #[arg(long, default_value = "keyed-spread")]
     routing: String,
-    /// Automatically prune expired shard epochs outside the `.idex` ring window.
-    #[arg(long, default_value_t = false)]
+    /// Automatically prune expired shard epochs outside the `.idex` ring window (now enabled by default).
+    #[arg(long, default_value_t = false, hide = true)]
     prune_old_epochs: bool,
+    /// Disable automatic pruning of expired shard epochs (by default shards outside the `.idex` ring are deleted to bound bucket size).
+    #[arg(long, default_value_t = false)]
+    keep_old_epochs: bool,
     /// Ensure target bucket exists on S3 immediately (`CreateBucket`).
     #[arg(long, default_value_t = false)]
     create_bucket: bool,
@@ -1049,8 +1052,11 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 max_mb_per_min,
                 routing,
                 prune_old_epochs,
+                keep_old_epochs,
                 create_bucket,
             } = *args;
+            let _ = prune_old_epochs;
+            let effective_prune = !keep_old_epochs;
             let parsed_uri = uri.as_deref().map(ChannelPairingUri::parse).transpose()?;
             let cloud_provider = CloudProvider::parse(&provider)?;
             let region = region
@@ -1133,7 +1139,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 max_mb_per_min,
                 routing_policy,
                 extra_buckets: Vec::new(),
-                prune_old_epochs,
+                prune_old_epochs: effective_prune,
             };
 
             // Validate full channel initialization before persisting

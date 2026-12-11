@@ -48,28 +48,31 @@ shardveil proxy-client ops --listen 127.0.0.1:10808 --mode turbo
 
 ---
 
-## 3. Real-World Cloud Benchmark (Single-Cloud · Tencent Cloud COS `ap-guangzhou`)
+## 3. Real-World Cloud Benchmark (Single-Cloud · Private Tencent Cloud COS `ap-shanghai`)
 
-Measured in `--release` mode against a **single Tencent Cloud COS bucket (`ap-guangzhou`, virtual-host-style, AWS SigV4, warm TLS keep-alive, incompressible random payloads)** using `crates/shardveil-core/examples/s3_bench.rs`:
+Measured in `--release` mode against a **single private Tencent Cloud COS bucket (`ap-shanghai`, anonymous `GET` returns `HTTP 403`, virtual-host-style, AWS SigV4, warm TLS keep-alive, default auto-pruning enabled, incompressible random payloads)** using `crates/shardveil-core/examples/s3_bench.rs`:
 
 ### Mode Comparison (`1 KiB` incompressible payload)
 
 | Mode | Shards | Per-Shard | Send P50 / Avg | Recv P50 / Avg | Total Wire |
 | --- | --- | --- | --- | --- | --- |
-| **`turbo`** | `8+0+4` | `288 B` | **489 ms** / 602 ms | **302 ms** / 304 ms | `3.4 KiB` |
-| **`balanced`** *(default)* | `8+0+4` | `4,128 B` | **781 ms** / 775 ms | **607 ms** / 610 ms | `48.4 KiB` |
-| **`resilient`** | `8+4+4` | `4,128 B` | **911 ms** / 892 ms | **678 ms** / 688 ms | `64.5 KiB` |
-| **`ghost`** | `8+0+4` | `16,416 B` | **2,338 ms** / 2,334 ms | **1,882 ms** / 1,874 ms | `192.4 KiB` |
+| **`turbo`** | `8+0+4` | `288 B` | **363 ms** / 361 ms | **229 ms** / 247 ms | `3.4 KiB` |
+| **`balanced`** *(default)* | `8+0+4` | `4,128 B` | **735 ms** / 738 ms | **489 ms** / 484 ms | `48.4 KiB` |
+| **`resilient`** | `8+4+4` | `4,128 B` | **751 ms** / 745 ms | **579 ms** / 580 ms | `64.5 KiB` |
+| **`ghost`** | `8+0+4` | `16,416 B` | **2,306 ms** / 2,230 ms | **1,726 ms** / 1,727 ms | `192.4 KiB` |
 
-### Payload Scaling & Micro-Benchmarks (Single-Cloud COS)
+### Payload Scaling & Bounded Object Count Proof (Private COS)
 
 | Mode | Payload | Send Avg | Recv Avg | Upload Rate | Download Rate | Wire Ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| `turbo` | `32 KiB` | `498 ms` | `317 ms` | `64.3 KiB/s` | `101.1 KiB/s` | `1.54x` |
-| `turbo` | `256 KiB` | `544 ms` | `344 ms` | `470.9 KiB/s` | `744.4 KiB/s` | `1.50x` |
-| `turbo` | `1 MiB` | `686 ms` | `421 ms` | **`1.46 MiB/s`** | **`2.37 MiB/s`** | **`1.50x`** |
-| `balanced` | `1 MiB` | `980 ms` | `673 ms` | **`1.02 MiB/s`** | **`1.49 MiB/s`** | **`1.50x`** |
+| `turbo` | `32 KiB` | `409 ms` | `219 ms` | `78.3 KiB/s` | `146.4 KiB/s` | `1.54x` |
+| `turbo` | `256 KiB` | `569 ms` | `225 ms` | `450.1 KiB/s` | **`1.11 MiB/s`** | `1.50x` |
+| `turbo` | `1 MiB` | `556 ms` | `256 ms` | **`1.80 MiB/s`** | **`3.91 MiB/s`** | **`1.50x`** |
+| `balanced` | `1 MiB` | `861 ms` | `581 ms` | **`1.16 MiB/s`** | **`1.72 MiB/s`** | **`1.50x`** |
 
-- **Local CPU Pipeline (Apple Silicon `--release`)**: `1 KiB` takes `0.63 ms` (seal+shard) / `0.46 ms` (open); `1 MiB` sustains **`58.7 MB/s`** seal / **`73.0 MB/s`** open (`48.5 / 67.7 MB/s` with `RS 8+4`).
-- **Idle `304 Not Modified` Poll**: **P50 `73.5 ms` / P95 `84.2 ms`** (`0 B` response body).
-- **Mixed Traffic Proxy over COS (`turbo`)**: End-to-end `SOCKS5h` / `HTTP CONNECT` connection + HTTP response round-trip **`~3.3–3.4 s`**.
+- **Strict Bounded Object Count (Auto-Pruning Enabled by Default)**:
+  - `U5SV1` single-pointer across 4 commits: stays strictly constant **`13 → 13 → 13 → 13`** objects (`12` shards + `1` `.idex`).
+  - `SV5MP` 8-epoch sliding ring across 12 commits: caps strictly at **`109`** objects (`9 × 12 + 1`), batch-deleting evicted epochs from epoch #10 onward.
+- **Private Bucket Verification**: Unauthenticated `GET .idex` returns **`HTTP 403 Forbidden`**.
+- **Idle `304 Not Modified` Poll**: **P50 `48.4 ms` / P95 `58.2 ms`** (`0 B` response body).
+- **Mixed Traffic Proxy over Private COS (`turbo`)**: Warm `SOCKS5h` **`2.57 s`**, `HTTP CONNECT` **`2.93 s`**.

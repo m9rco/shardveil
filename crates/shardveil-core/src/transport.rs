@@ -64,7 +64,7 @@ impl ChannelOptions {
             codebook: Arc::new(Codebook::builtin()),
             idex_magic: None,
             pacing: PacingConfig::default(),
-            prune_old_epochs: false,
+            prune_old_epochs: true,
         }
     }
 }
@@ -397,7 +397,17 @@ impl ShardVeilChannel {
                     }
                 }
                 for (b_idx, keys) in per_bucket_prune {
-                    let _ = self.router.targets()[b_idx].s3.delete_objects(&keys).await;
+                    let s3 = &self.router.targets()[b_idx].s3;
+                    if let Err(e) = s3.delete_objects(&keys).await {
+                        tracing::warn!(
+                            bucket = %self.router.targets()[b_idx].name,
+                            error = %e,
+                            "batch DeleteObjects prune failed; falling back to per-object DeleteObject"
+                        );
+                        for key in &keys {
+                            let _ = s3.delete_object(key).await;
+                        }
+                    }
                 }
             }
 

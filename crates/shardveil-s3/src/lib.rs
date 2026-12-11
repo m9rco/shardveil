@@ -304,12 +304,14 @@ mod tests {
             bob_etag = new_etag;
         }
 
-        // Verify total objects in S3: 5 epochs * 12 shards + 1 .idex = 61 objects
+        // With default auto-pruning (`prune_old_epochs = true`):
+        // Epochs 1 & 2 (single-pointer IDEX1/U5SV1) were automatically pruned;
+        // Epoch 3 (IDX5A) + Epoch 4 (SV5MP) + Epoch 5 (U5S2C) remain in the active U5S2C ring = 3 * 12 + 1 = 37 objects!
         let listed = s3
             .list_objects_v2(Some("edge/v2/"), None, Some(1000), None)
             .await
             .unwrap();
-        assert_eq!(listed.objects.len(), 5 * 12 + 1);
+        assert_eq!(listed.objects.len(), 3 * 12 + 1);
 
         // MITM / S3 server tampering test: delete 1 real shard of latest epoch -> AONT recovery MUST fail!
         let bob_ch =
@@ -581,5 +583,52 @@ mod tests {
         assert!(bob_ch.receive_since(0, None).await.is_err());
 
         handle_c.abort();
+    }
+
+    #[tokio::test]
+    async fn bounded_object_count_auto_pruning_prevents_unbounded_growth() {
+        let (addr, _) = spawn_test_s3().await;
+        let s3 = make_client(addr, "bounded-bucket");
+        s3.ensure_bucket().await.unwrap();
+
+        let alice = IdentityKeyPair::generate();
+        let bob = IdentityKeyPair::generate();
+
+        // 1. SV5MP (8-epoch sliding window + 1 current = 9 epochs): sending 13 epochs MUST stay <= 9*12 + 1 = 109 objects!
+        let mut opts_ring = ChannelOptions::new("ring-ch", "ring");
+        opts_ring.pacing = PacingConfig::instant();
+        opts_ring.idex_magic = Some(IdexMagic::Sv5mp);
+        assert!(opts_ring.prune_old_epochs);
+        let ch_ring =
+            ShardVeilChannel::new(s3.clone(), alice.clone(), bob.public(), opts_ring).unwrap();
+        for i in 1..=13u64 {
+            ch_ring
+                .send(MessageKind::Text, format!("msg-{i}").as_bytes(), vec![])
+                .await
+                .unwrap();
+        }
+        let ring_list = s3
+            .list_objects_v2(Some("ring/"), None, Some(1000), None)
+            .await
+            .unwrap();
+        assert_eq!(ring_list.objects.len(), 9 * 12 + 1); // Exact 109 objects, NEVER 13*12+1 = 157!
+
+        // 2. Single-pointer U5SV1: sending 5 epochs MUST stay strictly constant at 1*12 + 1 = 13 objects!
+        let mut opts_single = ChannelOptions::new("single-ch", "single");
+        opts_single.pacing = PacingConfig::instant();
+        opts_single.idex_magic = Some(IdexMagic::U5sv1);
+        let ch_single =
+            ShardVeilChannel::new(s3.clone(), alice, bob.public(), opts_single).unwrap();
+        for i in 1..=5u64 {
+            ch_single
+                .send(MessageKind::Text, format!("single-{i}").as_bytes(), vec![])
+                .await
+                .unwrap();
+        }
+        let single_list = s3
+            .list_objects_v2(Some("single/"), None, Some(1000), None)
+            .await
+            .unwrap();
+        assert_eq!(single_list.objects.len(), 12 + 1); // Exact 13 objects!
     }
 }
