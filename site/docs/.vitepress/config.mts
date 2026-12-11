@@ -72,7 +72,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    logo: "/logo.svg",
+    logo: "/logo.png",
     siteTitle: "ShardVeil",
     socialLinks: [{ icon: "github", link: "https://github.com/m9rco/shardveil" }],
     search: {

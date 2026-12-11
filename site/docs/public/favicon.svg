@@ -1,95 +1,151 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" role="img" aria-label="ShardVeil Octopus Mascot Logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" role="img" aria-label="ShardVeil Veil-Octopus Mascot">
   <defs>
-    <!-- Soft obsidian-ocean rounded badge background -->
-    <linearGradient id="bg" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0d1829"/>
-      <stop offset="100%" stop-color="#070d18"/>
+    <linearGradient id="bg" x1="16" y1="12" x2="240" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1526"/>
+      <stop offset="100%" stop-color="#050a14"/>
     </linearGradient>
-    <linearGradient id="rim" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+    <linearGradient id="rim" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38bdf8"/>
       <stop offset="50%" stop-color="#2dd4bf"/>
       <stop offset="100%" stop-color="#818cf8"/>
     </linearGradient>
-    <!-- Cute Veil-Octopus body gradient (vibrant turquoise-to-emerald) -->
-    <linearGradient id="octo-head" x1="76" y1="36" x2="184" y2="178" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38e8ff"/>
-      <stop offset="52%" stop-color="#14b8a6"/>
-      <stop offset="100%" stop-color="#0f766e"/>
+    <radialGradient id="halo" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.26"/>
+      <stop offset="70%" stop-color="#0e7490" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#050a14" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bodyGrad" cx="42%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#7ef9e5"/>
+      <stop offset="42%" stop-color="#2dd4bf"/>
+      <stop offset="82%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#0f5c63"/>
+    </radialGradient>
+    <linearGradient id="armBack" x1="60" y1="145" x2="196" y2="215" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14948c"/>
+      <stop offset="100%" stop-color="#0b5563"/>
     </linearGradient>
-    <linearGradient id="octo-arm-l" x1="42" y1="145" x2="128" y2="224" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#0d9488"/>
+    <linearGradient id="armFront" x1="68" y1="138" x2="192" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#45e6d2"/>
+      <stop offset="55%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#0e7490"/>
     </linearGradient>
-    <linearGradient id="octo-arm-r" x1="214" y1="145" x2="128" y2="224" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#0f766e"/>
+    <linearGradient id="bandGrad" x1="76" y1="74" x2="212" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="55%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
     </linearGradient>
-    <!-- Glowing .idex diamond charm -->
-    <linearGradient id="gem" x1="128" y1="34" x2="128" y2="62" gradientUnits="userSpaceOnUse">
+    <linearGradient id="gemGrad" x1="115" y1="68" x2="133" y2="99" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#fef08a"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
+      <stop offset="52%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
     </linearGradient>
-    <radialGradient id="aura" cx="50%" cy="44%" r="48%">
-      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    <linearGradient id="shardGrad" x1="56" y1="108" x2="72" y2="134" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="45%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="bubbleGrad" cx="35%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#b45309" stop-opacity="0.35"/>
+    </radialGradient>
+    <radialGradient id="blush" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fb7185" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0"/>
     </radialGradient>
   </defs>
 
-  <!-- Rounded Squircle Emblem Background (clean on both light & dark pages, ideal for iOS/macOS App Icon) -->
-  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bg)" stroke="url(#rim)" stroke-width="4.5"/>
-  <circle cx="128" cy="118" r="96" fill="url(#aura)"/>
+  <!-- Squircle Badge Frame -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)" stroke="url(#rim)" stroke-width="4.5"/>
+  <circle cx="128" cy="122" r="100" fill="url(#halo)"/>
 
-  <!-- 4 Tiny Floating Amber Decoy Ink Bubbles (4 Decoy Shards!) -->
-  <circle cx="44" cy="72" r="6" fill="#fbbf24" fill-opacity="0.9"/>
-  <circle cx="212" cy="76" r="5.5" fill="#fbbf24" fill-opacity="0.9"/>
-  <circle cx="38" cy="148" r="4.5" fill="#f59e0b" fill-opacity="0.82"/>
-  <circle cx="218" cy="150" r="4.5" fill="#f59e0b" fill-opacity="0.82"/>
+  <!-- 4 Luminous Golden-Amber Decoy Bubbles -->
+  <g>
+    <circle cx="62" cy="84" r="8.5" fill="url(#bubbleGrad)" stroke="#fde68a" stroke-opacity="0.55" stroke-width="1"/>
+    <circle cx="59" cy="81" r="2.2" fill="#ffffff" fill-opacity="0.75"/>
+    <circle cx="72" cy="100" r="4" fill="url(#bubbleGrad)" stroke="#fde68a" stroke-opacity="0.5" stroke-width="0.8"/>
+    <circle cx="187" cy="60" r="5.5" fill="url(#bubbleGrad)" stroke="#fde68a" stroke-opacity="0.55" stroke-width="0.9"/>
+    <circle cx="185.2" cy="58.2" r="1.4" fill="#ffffff" fill-opacity="0.75"/>
+    <circle cx="195" cy="75" r="3.4" fill="url(#bubbleGrad)" stroke="#fde68a" stroke-opacity="0.5" stroke-width="0.7"/>
+  </g>
 
-  <!-- Back 4 Tentacles (part of 8 real shards) -->
-  <path d="M84 150 C60 156, 40 174, 48 194 C54 208, 72 204, 72 191" stroke="#0d9488" stroke-width="14" stroke-linecap="round" fill="none"/>
-  <path d="M172 150 C196 156, 216 174, 208 194 C202 208, 184 204, 184 191" stroke="#0f766e" stroke-width="14" stroke-linecap="round" fill="none"/>
-  <path d="M98 160 C80 182, 74 208, 88 218 C98 224, 109 214, 106 202" stroke="#0e7490" stroke-width="13" stroke-linecap="round" fill="none"/>
-  <path d="M158 160 C176 182, 182 208, 168 218 C158 224, 147 214, 150 202" stroke="#047857" stroke-width="13" stroke-linecap="round" fill="none"/>
+  <!-- Fluttering Stealth Headband Ribbon Tails (Right Side) -->
+  <path d="M180 99 C194 94, 206 86, 217 91 C212 97, 207 101, 214 105 C203 108, 192 105, 181 104 Z" fill="url(#bandGrad)" stroke="#475569" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M181 103 C191 109, 201 116, 209 124 C202 126, 196 125, 190 121 C186 116, 182 110, 179 106 Z" fill="#1e293b" stroke="#475569" stroke-width="1.1" stroke-linejoin="round"/>
 
-  <!-- Front 4 Cute Curling Tentacles (completing 8 tentacles = 8 real shards!) -->
-  <path d="M78 140 C48 136, 36 116, 48 102 C56 93, 68 98, 66 108" stroke="url(#octo-arm-l)" stroke-width="14" stroke-linecap="round" fill="none"/>
-  <path d="M178 140 C208 136, 220 116, 208 102 C200 93, 188 98, 190 108" stroke="url(#octo-arm-r)" stroke-width="14" stroke-linecap="round" fill="none"/>
-  <path d="M111 160 C106 186, 102 208, 114 218 C122 223, 125 212, 121 204" stroke="url(#octo-arm-l)" stroke-width="13.5" stroke-linecap="round" fill="none"/>
-  <path d="M145 160 C150 186, 154 208, 142 218 C134 223, 131 212, 135 204" stroke="url(#octo-arm-r)" stroke-width="13.5" stroke-linecap="round" fill="none"/>
+  <!-- Back Organic Tapered Tentacles (all gracefully BELOW the body!) -->
+  <!-- Far back-right curl -->
+  <path d="M158 148 C178 149, 192 142, 194 128 C196 119, 186 116, 182 124 C179 131, 184 137, 175 141 C166 144, 158 141, 154 140 Z" fill="url(#armBack)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Outer-left sweeping curl -->
+  <path d="M98 150 C76 168, 56 177, 47 167 C41 160, 48 147, 57 151 C63 154, 59 162, 65 162 C76 162, 87 150, 95 140 Z" fill="url(#armBack)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Outer-right sweeping curl -->
+  <path d="M156 150 C178 168, 199 178, 208 167 C214 159, 207 146, 198 151 C192 154, 196 162, 190 162 C179 162, 168 150, 160 140 Z" fill="url(#armBack)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
 
-  <!-- Cute Rounded Octopus Head / Mantle -->
-  <path d="M68 118 C68 68, 94 46, 128 46 C162 46, 188 68, 188 118 C188 150, 165 166, 128 166 C91 166, 68 150, 68 118 Z" fill="url(#octo-head)"/>
+  <!-- Front-Left Tentacle Playfully Holding Glowing Data Shard -->
+  <path d="M96 144 C78 152, 66 149, 64 136 C63 129, 57 127, 55 132 C53 142, 61 160, 78 160 C89 160, 96 155, 102 150 Z" fill="url(#armFront)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Glowing Faceted Violet-Cyan Data Shard Held in Tentacle -->
+  <polygon points="64,108 72,120 65,134 56,122" fill="url(#shardGrad)" stroke="#f0f9ff" stroke-width="1.3" stroke-linejoin="round"/>
+  <polyline points="64,108 65,121 72,120" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1" fill="none"/>
+  <line x1="65" y1="121" x2="65" y2="134" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1"/>
 
-  <!-- Subtle Glossy Crown Highlight -->
-  <ellipse cx="106" cy="72" rx="18" ry="9" transform="rotate(-22 106 72)" fill="#ffffff" fill-opacity="0.28"/>
-  <circle cx="90" cy="86" r="4.5" fill="#ffffff" fill-opacity="0.22"/>
+  <!-- Main Foreground 4 Plump Tapered Curling Tentacles with Cute Suction Dots -->
+  <!-- Front-left-mid -->
+  <path d="M104 148 C89 166, 78 182, 74 179 C70 176, 75 167, 81 170 C85 172, 83 177, 87 177 C96 177, 108 164, 118 153 Z" fill="url(#armFront)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Front-center-left -->
+  <path d="M116 152 C108 174, 99 191, 88 190 C81 189, 82 179, 89 179 C94 179, 95 184, 99 183 C109 180, 120 166, 129 154 Z" fill="url(#armFront)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Front-center-right -->
+  <path d="M140 152 C148 174, 157 191, 168 190 C175 189, 174 179, 167 179 C162 179, 161 184, 157 183 C147 180, 136 166, 127 154 Z" fill="url(#armFront)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Front-right-mid -->
+  <path d="M152 148 C167 166, 178 182, 182 179 C186 176, 181 167, 175 170 C171 172, 173 177, 169 177 C160 177, 148 164, 138 153 Z" fill="url(#armFront)" stroke="#083344" stroke-width="1.6" stroke-linejoin="round"/>
 
-  <!-- Stylish Stealth Cyber-Veil Forehead Band + .idex Diamond Charm -->
-  <path d="M72 95 Q128 107 184 95 L186 108 Q128 120 70 108 Z" fill="#09111f" fill-opacity="0.72"/>
-  <polygon points="128,88 139,101 128,114 117,101" fill="url(#gem)" stroke="#fffbeb" stroke-width="1.8" stroke-linejoin="round"/>
+  <!-- Cute Tiny Mint Suction Cups along Bottom Tentacle Curves -->
+  <g fill="#ccfbf1" fill-opacity="0.88" stroke="#0f766e" stroke-width="0.9">
+    <circle cx="80" cy="187" r="2.6"/>
+    <circle cx="87" cy="192" r="2.8"/>
+    <circle cx="96" cy="194" r="2.6"/>
+    <circle cx="160" cy="194" r="2.6"/>
+    <circle cx="169" cy="192" r="2.8"/>
+    <circle cx="176" cy="187" r="2.6"/>
+    <circle cx="52" cy="171" r="2.2"/>
+    <circle cx="203" cy="171" r="2.2"/>
+  </g>
 
-  <!-- Big Expressive Kawaii Eyes -->
-  <circle cx="101" cy="126" r="14.5" fill="#07101e"/>
-  <circle cx="155" cy="126" r="14.5" fill="#07101e"/>
-  <!-- Cyan iris rings -->
-  <circle cx="101" cy="126" r="10.5" fill="#0f2942"/>
-  <circle cx="155" cy="126" r="10.5" fill="#0f2942"/>
-  <circle cx="101" cy="126" r="7" fill="#040914"/>
-  <circle cx="155" cy="126" r="7" fill="#040914"/>
-  <!-- Bright eye sparkles -->
-  <circle cx="96" cy="120.5" r="4.4" fill="#ffffff"/>
-  <circle cx="150" cy="120.5" r="4.4" fill="#ffffff"/>
-  <circle cx="106" cy="131" r="2.2" fill="#67e8f9"/>
-  <circle cx="160" cy="131" r="2.2" fill="#67e8f9"/>
+  <!-- Chubby Cute Veil-Octopus Head & Mantle -->
+  <path d="M84 114 C82 74, 102 54, 129 54 C156 54, 178 75, 177 115 C176 144, 158 159, 128 159 C98 159, 85 144, 84 114 Z" fill="url(#bodyGrad)" stroke="#083344" stroke-width="1.8"/>
 
-  <!-- Soft Warm Rosy Blush Cheeks -->
-  <ellipse cx="81" cy="139" rx="7.5" ry="4.5" fill="#fda4af" fill-opacity="0.78"/>
-  <ellipse cx="175" cy="139" rx="7.5" ry="4.5" fill="#fda4af" fill-opacity="0.78"/>
+  <!-- Silky Crown Gloss Highlights -->
+  <ellipse cx="115" cy="69" rx="16" ry="6.5" transform="rotate(-14 115 69)" fill="#ffffff" fill-opacity="0.34"/>
+  <circle cx="152" cy="72" r="4.5" fill="#ffffff" fill-opacity="0.22"/>
 
-  <!-- Friendly Little Smile -->
-  <path d="M120 142 Q128 150 136 142" stroke="#07101e" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+  <!-- Stealth Cyber-Ninja Headband + Knot -->
+  <path d="M83 88 Q128 76 178 96 L177 109 Q128 89 82 100 Z" fill="url(#bandGrad)" stroke="#475569" stroke-width="1.1"/>
+  <circle cx="180" cy="102" r="4.5" fill="#1e293b" stroke="#475569" stroke-width="1.1"/>
 
-  <!-- Tiny Glowing Shard Gems Held by Front Left & Right Tentacles -->
-  <polygon points="48,96 54,103 48,110 42,103" fill="#a78bfa" stroke="#f5f3ff" stroke-width="1.2"/>
-  <polygon points="208,96 214,103 208,110 202,103" fill="#34d399" stroke="#ecfdf5" stroke-width="1.2"/>
+  <!-- Centered Glowing Golden-Amber .idex Faceted Diamond -->
+  <polygon points="124,69 135,84 123,99 112,84" fill="url(#gemGrad)" stroke="#fffbeb" stroke-width="1.6" stroke-linejoin="round"/>
+  <polygon points="124,72 131,84 123,84" fill="#fef9c3" fill-opacity="0.65"/>
+
+  <!-- Expressive Cute Eyebrows -->
+  <path d="M97 102 Q101 99 105 102" stroke="#0b4f56" stroke-width="2" stroke-linecap="round" fill="none"/>
+  <path d="M144 103 Q148 100 152 103" stroke="#0b4f56" stroke-width="2" stroke-linecap="round" fill="none"/>
+
+  <!-- Glossy Starry Kawaii Eyes -->
+  <ellipse cx="101" cy="119" rx="10.5" ry="12" fill="#071321"/>
+  <ellipse cx="147" cy="121" rx="11.5" ry="12.5" fill="#071321"/>
+  <ellipse cx="101.5" cy="121" rx="7.5" ry="8.5" fill="#0e3a52"/>
+  <ellipse cx="147.5" cy="123" rx="8" ry="8.8" fill="#0e3a52"/>
+  <circle cx="101" cy="119.5" r="5" fill="#040a14"/>
+  <circle cx="147" cy="121.5" r="5.3" fill="#040a14"/>
+  <!-- Crisp Eye Catchlights -->
+  <circle cx="97.5" cy="114.5" r="3.4" fill="#ffffff"/>
+  <circle cx="143" cy="116" r="3.6" fill="#ffffff"/>
+  <circle cx="105" cy="124" r="1.7" fill="#a5f3fc"/>
+  <circle cx="151.5" cy="126" r="1.8" fill="#a5f3fc"/>
+
+  <!-- Warm Soft Coral Blush Cheeks -->
+  <ellipse cx="90" cy="133" rx="9" ry="5.5" fill="url(#blush)"/>
+  <ellipse cx="156" cy="136" rx="9.5" ry="5.5" fill="url(#blush)"/>
+
+  <!-- Sweet Little Smile -->
+  <path d="M116 132 Q123 139 130 132" stroke="#071321" stroke-width="3" stroke-linecap="round" fill="none"/>
 </svg>

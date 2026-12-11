@@ -13,11 +13,11 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
       <div>
         <div style="display:flex;align-items:center;gap:0.9rem;margin-bottom:1.1rem;">
           <img
-            :src="withBase('/logo.svg')"
-            alt="ShardVeil Mascot"
-            width="64"
-            height="64"
-            style="flex-shrink:0;filter:drop-shadow(0 6px 18px rgba(6,182,212,0.28));"
+            :src="withBase('/logo.png')"
+            alt="ShardVeil Veil-Octopus Mascot"
+            width="74"
+            height="74"
+            style="flex-shrink:0;border-radius:18px;filter:drop-shadow(0 8px 22px rgba(45,212,191,0.34));"
           />
           <div>
             <h1 class="sv-hero-title" style="margin:0;">ShardVeil</h1>

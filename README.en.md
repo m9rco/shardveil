@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="136" height="136" alt="ShardVeil Mascot Logo" />
+  <img src="assets/logo.png" width="156" height="156" alt="ShardVeil Veil-Octopus Mascot" />
 </p>
 
 <h1 align="center">ShardVeil</h1>

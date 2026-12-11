@@ -170,6 +170,10 @@ if (fs.existsSync(brandLogoSrc)) {
   fs.writeFileSync(path.join(publicDir, "logo.svg"), logoSvg, "utf8");
   fs.writeFileSync(path.join(publicDir, "favicon.svg"), logoSvg, "utf8");
 }
+const brandLogoPngSrc = path.join(repoRoot, "assets", "logo.png");
+if (fs.existsSync(brandLogoPngSrc)) {
+  fs.copyFileSync(brandLogoPngSrc, path.join(publicDir, "logo.png"));
+}
 
 const manifestItems = [];
 
