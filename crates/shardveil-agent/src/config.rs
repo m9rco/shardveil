@@ -97,6 +97,22 @@ pub fn config_dir() -> Result<PathBuf> {
     {
         return Ok(PathBuf::from(custom));
     }
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA")
+            && !appdata.trim().is_empty()
+        {
+            return Ok(PathBuf::from(appdata).join("shardveil"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return Ok(PathBuf::from(xdg).join("shardveil"));
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .context("cannot determine home directory; set SHARDVEIL_CONFIG_DIR")?;

@@ -53,14 +53,45 @@ Peer A (shardveil)                    Zero-Knowledge S3 Relay (shardveil-s3 / AW
 
 ## 快速开始
 
-### 1. 构建二进制
+### 1. 多平台预编译安装（Windows / macOS / Linux，全平台 CI 自动构建）
+
+每个平台发布包均同时包含 **`shardveil`**（端到端加密消息 / 文件 / TCP 隧道客户端）与 **`shardveil-s3`**（零知识 S3 协议中继服务端）两个二进制文件，由 GitHub Actions CI 自动构建并附带 `SHA256SUMS` 校验：
+
+| 平台 | 目标架构 Target | 发布包文件名 |
+| --- | --- | --- |
+| **macOS (Apple Silicon)** | `aarch64-apple-darwin` | `shardveil-macos-aarch64.tar.gz` |
+| **macOS (Intel)** | `x86_64-apple-darwin` | `shardveil-macos-x86_64.tar.gz` |
+| **Linux (x86_64 glibc)** | `x86_64-unknown-linux-gnu` | `shardveil-linux-x86_64.tar.gz` |
+| **Linux (x86_64 静态 musl)** | `x86_64-unknown-linux-musl` | `shardveil-linux-x86_64-musl.tar.gz` |
+| **Linux (ARM64 glibc)** | `aarch64-unknown-linux-gnu` | `shardveil-linux-aarch64.tar.gz` |
+| **Linux (ARM64 静态 musl)** | `aarch64-unknown-linux-musl` | `shardveil-linux-aarch64-musl.tar.gz` |
+| **Windows (x86_64 MSVC)** | `x86_64-pc-windows-msvc` | `shardveil-windows-x86_64.zip` |
+| **Windows (ARM64 MSVC)** | `aarch64-pc-windows-msvc` | `shardveil-windows-aarch64.zip` |
+
+**macOS / Linux 一键安装（自动识别架构与 glibc/musl，含 SHA-256 校验）**：
+
+```sh
+curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh
+# 仅安装客户端或仅安装 S3 服务端：--role agent / --role s3；强制静态包：--libc musl
+```
+
+**Windows（PowerShell，自动识别 x86_64 / ARM64，含 SHA-256 校验）**：
+
+```powershell
+irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex
+# 或指定角色：.\install.ps1 -Role both|agent|s3
+```
+
+**从源码构建**：
 
 ```sh
 cargo build --release --bins
 # 生成：
-#   ./target/release/shardveil-s3   (零知识 S3 协议中继服务端)
-#   ./target/release/shardveil      (端到端加密消息 / 文件 / TCP 隧道客户端与守护进程)
+#   ./target/release/shardveil-s3(.exe)   (零知识 S3 协议中继服务端)
+#   ./target/release/shardveil(.exe)      (端到端加密消息 / 文件 / TCP 隧道客户端与守护进程)
 ```
+
+> 后台常驻服务支持全平台一键生成：`shardveil install-service ops`（macOS 自动生成 LaunchAgent `.plist`，Linux 生成 `systemd --user` 单元，Windows 生成 WinSW `.xml` 与 `schtasks` 命令）。
 
 ### 2. 启动自建零知识 S3 中继服务端（或直接使用现有 AWS S3 / R2 / MinIO）
 

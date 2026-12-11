@@ -160,8 +160,9 @@ enum Commands {
         pacing: String,
     },
 
-    /// Generate a macOS LaunchAgent plist for running `shardveil watch` or `tunnel-server` in background.
-    InstallLaunchagent {
+    /// Generate a native OS background service config (macOS LaunchAgent, Linux systemd --user, or Windows WinSW XML).
+    #[command(alias = "install-launchagent")]
+    InstallService {
         /// Configured channel name.
         channel: String,
         /// If set, runs `tunnel-server --target <addr>` instead of `watch`.
@@ -655,58 +656,11 @@ async fn main() -> Result<()> {
             );
         }
 
-        Commands::InstallLaunchagent {
+        Commands::InstallService {
             channel,
             tunnel_target,
         } => {
-            let exe = std::env::current_exe().context("resolve shardveil executable path")?;
-            let home = std::env::var("HOME").context("HOME not set")?;
-            let plist_dir = PathBuf::from(&home).join("Library/LaunchAgents");
-            std::fs::create_dir_all(&plist_dir)?;
-            let label = format!("dev.shardveil.agent.{channel}");
-            let plist_path = plist_dir.join(format!("{label}.plist"));
-
-            let args_xml = if let Some(target) = tunnel_target {
-                format!(
-                    "    <string>{}</string>\n    <string>tunnel-server</string>\n    <string>{}</string>\n    <string>--target</string>\n    <string>{}</string>",
-                    exe.display(),
-                    channel,
-                    target
-                )
-            } else {
-                format!(
-                    "    <string>{}</string>\n    <string>watch</string>\n    <string>{}</string>",
-                    exe.display(),
-                    channel
-                )
-            };
-
-            let plist = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-{args_xml}
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>/tmp/{label}.out.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/{label}.err.log</string>
-</dict>
-</plist>
-"#
-            );
-            std::fs::write(&plist_path, plist)?;
-            println!("Wrote LaunchAgent plist to {}", plist_path.display());
-            println!("Load with: launchctl load -w {}", plist_path.display());
+            install_native_service(&channel, tunnel_target.as_deref())?;
         }
     }
 
@@ -951,5 +905,137 @@ fn join_ns(base: &str, suffix: &str) -> String {
         suffix.to_string()
     } else {
         format!("{base}/{suffix}")
+    }
+}
+
+fn install_native_service(channel: &str, tunnel_target: Option<&str>) -> Result<()> {
+    let exe = std::env::current_exe().context("resolve shardveil executable path")?;
+    let exe_str = exe.display().to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").context("HOME not set")?;
+        let plist_dir = PathBuf::from(&home).join("Library/LaunchAgents");
+        std::fs::create_dir_all(&plist_dir)?;
+        let label = format!("dev.shardveil.agent.{channel}");
+        let plist_path = plist_dir.join(format!("{label}.plist"));
+
+        let args_xml = if let Some(target) = tunnel_target {
+            format!(
+                "    <string>{exe_str}</string>\n    <string>tunnel-server</string>\n    <string>{channel}</string>\n    <string>--target</string>\n    <string>{target}</string>"
+            )
+        } else {
+            format!(
+                "    <string>{exe_str}</string>\n    <string>watch</string>\n    <string>{channel}</string>"
+            )
+        };
+
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/{label}.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/{label}.err.log</string>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist)?;
+        println!("Wrote macOS LaunchAgent plist to {}", plist_path.display());
+        println!("Load with: launchctl load -w {}", plist_path.display());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var("HOME").context("HOME not set")?;
+        let unit_dir = PathBuf::from(&home).join(".config/systemd/user");
+        std::fs::create_dir_all(&unit_dir)?;
+        let unit_name = format!("shardveil-{channel}.service");
+        let unit_path = unit_dir.join(&unit_name);
+
+        let exec_start = if let Some(target) = tunnel_target {
+            format!("{exe_str} tunnel-server {channel} --target {target}")
+        } else {
+            format!("{exe_str} watch {channel}")
+        };
+
+        let unit = format!(
+            r#"[Unit]
+Description=ShardVeil Agent ({channel})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={exec_start}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"#
+        );
+        std::fs::write(&unit_path, unit)?;
+        println!("Wrote Linux systemd user unit to {}", unit_path.display());
+        println!(
+            "Enable with: systemctl --user daemon-reload && systemctl --user enable --now {unit_name}"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let svc_dir = config::ensure_config_dir()?.join("services");
+        std::fs::create_dir_all(&svc_dir)?;
+        let xml_path = svc_dir.join(format!("shardveil-{channel}.xml"));
+        let args = if let Some(target) = tunnel_target {
+            format!("tunnel-server {channel} --target {target}")
+        } else {
+            format!("watch {channel}")
+        };
+        let xml = format!(
+            r#"<service>
+  <id>shardveil-{channel}</id>
+  <name>ShardVeil Agent ({channel})</name>
+  <description>ShardVeil E2E Covert S3 Agent for channel {channel}</description>
+  <executable>{exe_str}</executable>
+  <arguments>{args}</arguments>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>3</keepFiles>
+  </log>
+  <onfailure action="restart" delay="5 sec"/>
+</service>
+"#
+        );
+        std::fs::write(&xml_path, xml)?;
+        println!(
+            "Wrote Windows WinSW service config to {}",
+            xml_path.display()
+        );
+        println!(
+            "Or create a background Scheduled Task:\n  schtasks /Create /TN \"ShardVeil-{channel}\" /TR \"\\\"{exe_str}\\\" {args}\" /SC ONLOGON /RL LIMITED /F"
+        );
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (exe_str, channel, tunnel_target);
+        anyhow::bail!("automatic service installation is not supported on this OS")
     }
 }

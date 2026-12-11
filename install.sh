@@ -5,6 +5,7 @@ REPO="${SHARDVEIL_REPO:-m9rco/shardveil}"
 ROLE="both"
 VERSION="latest"
 PREFIX=""
+LIBC="auto"
 
 usage() {
   cat <<'EOF'
@@ -12,6 +13,7 @@ Usage: install.sh [options]
   --role <agent|s3|both>      Components to install (default: both)
   --version <vX.Y.Z|latest>   Release tag to install (default: latest)
   --prefix <dir>              Install prefix (default: ~/.local or /usr/local for root)
+  --libc <auto|gnu|musl>      Linux libc variant (default: auto; prefers static musl on Alpine/musl systems)
 EOF
 }
 
@@ -20,6 +22,7 @@ while [ $# -gt 0 ]; do
     --role) ROLE="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --prefix) PREFIX="$2"; shift 2 ;;
+    --libc) LIBC="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
   esac
@@ -46,7 +49,25 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
-ARCHIVE="shardveil-${OS}-${ARCH}.tar.gz"
+SUFFIX=""
+if [ "$OS" = "linux" ]; then
+  case "$LIBC" in
+    musl) SUFFIX="-musl" ;;
+    gnu) SUFFIX="" ;;
+    auto)
+      if [ -f /etc/alpine-release ]; then
+        SUFFIX="-musl"
+      elif command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+        SUFFIX="-musl"
+      else
+        SUFFIX=""
+      fi
+      ;;
+    *) echo "Invalid --libc: $LIBC (expected auto, gnu, or musl)" >&2; exit 1 ;;
+  esac
+fi
+
+ARCHIVE="shardveil-${OS}-${ARCH}${SUFFIX}.tar.gz"
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else

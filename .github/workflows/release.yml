@@ -4,58 +4,71 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v0.1.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  build-rust:
+  build-linux:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: shardveil-linux-x86_64.tar.gz
+            gnu_target: x86_64-unknown-linux-gnu
+            musl_target: x86_64-unknown-linux-musl
+            gnu_archive: shardveil-linux-x86_64.tar.gz
+            musl_archive: shardveil-linux-x86_64-musl.tar.gz
+            musl_cc_env: CC_x86_64_unknown_linux_musl
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            archive: shardveil-linux-aarch64.tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: shardveil-windows-x86_64.zip
+            gnu_target: aarch64-unknown-linux-gnu
+            musl_target: aarch64-unknown-linux-musl
+            gnu_archive: shardveil-linux-aarch64.tar.gz
+            musl_archive: shardveil-linux-aarch64-musl.tar.gz
+            musl_cc_env: CC_aarch64_unknown_linux_musl
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.gnu_target }},${{ matrix.musl_target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binaries
-        run: cargo build --release --locked --target ${{ matrix.target }} --bins
-      - name: Package tarball (Linux)
-        if: runner.os != 'Windows'
+      - name: Install musl-tools
         run: |
-          rm -rf dist/pkg
-          mkdir -p dist/pkg
-          cp target/${{ matrix.target }}/release/shardveil dist/pkg/
-          cp target/${{ matrix.target }}/release/shardveil-s3 dist/pkg/
-          tar -czf dist/${{ matrix.archive }} -C dist/pkg shardveil shardveil-s3
-      - name: Package zip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build Linux release binaries (glibc & static musl)
         run: |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist/pkg
-          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/shardveil.exe dist/pkg/
-          Copy-Item target/${{ matrix.target }}/release/shardveil-s3.exe dist/pkg/
-          Copy-Item install.ps1 dist/pkg/
-          Compress-Archive -Path dist/pkg/* -DestinationPath dist/${{ matrix.archive }}
+          cargo build --release --locked --target ${{ matrix.gnu_target }} --bins
+          env "${{ matrix.musl_cc_env }}=musl-gcc" \
+            cargo build --release --locked --target ${{ matrix.musl_target }} --bins
+      - name: Package Linux tarballs
+        run: |
+          mkdir -p dist
+          for pair in "${{ matrix.gnu_target }}:${{ matrix.gnu_archive }}" "${{ matrix.musl_target }}:${{ matrix.musl_archive }}"; do
+            target="${pair%%:*}"
+            archive="${pair##*:}"
+            rm -rf dist/pkg
+            mkdir -p dist/pkg
+            cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp install.sh README.md LICENSE dist/pkg/
+            tar -czf "dist/${archive}" -C dist/pkg .
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
-          path: dist/${{ matrix.archive }}
+          name: release-linux-${{ matrix.gnu_target }}
+          path: |
+            dist/${{ matrix.gnu_archive }}
+            dist/${{ matrix.musl_archive }}
 
-  build-apple:
+  build-macos:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -77,17 +90,53 @@ jobs:
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
-            tar -czf "dist/${archive}" -C dist/pkg shardveil shardveil-s3
+            cp install.sh README.md LICENSE dist/pkg/
+            tar -czf "dist/${archive}" -C dist/pkg .
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: apple-artifacts
+          name: release-macos
           path: |
             dist/shardveil-macos-aarch64.tar.gz
             dist/shardveil-macos-x86_64.tar.gz
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows release binaries (x86_64 & ARM64 MSVC)
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bins
+          cargo build --release --locked --target aarch64-pc-windows-msvc --bins
+      - name: Package Windows zips
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $targets = @(
+            @{ Target = "x86_64-pc-windows-msvc";  Archive = "shardveil-windows-x86_64.zip" },
+            @{ Target = "aarch64-pc-windows-msvc"; Archive = "shardveil-windows-aarch64.zip" }
+          )
+          foreach ($t in $targets) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist\pkg
+            New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
+            Copy-Item "target\$($t.Target)\release\shardveil.exe" dist\pkg\
+            Copy-Item "target\$($t.Target)\release\shardveil-s3.exe" dist\pkg\
+            Copy-Item install.ps1, README.md, LICENSE dist\pkg\
+            Compress-Archive -Path dist\pkg\* -DestinationPath "dist\$($t.Archive)" -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/shardveil-windows-x86_64.zip
+            dist/shardveil-windows-aarch64.zip
+
   publish:
-    needs: [build-rust, build-apple]
+    needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,8 +149,10 @@ jobs:
           cp install.sh artifacts/install.sh
           cp install.ps1 artifacts/install.ps1
           (cd artifacts && sha256sum shardveil-*.tar.gz shardveil-*.zip > SHA256SUMS)
+          cat artifacts/SHA256SUMS
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
           generate_release_notes: true

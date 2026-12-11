@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust (fmt, clippy, unit, S3 compliance, live E2E)
+  lint-and-e2e:
+    name: Lint, Clippy, Unit & Live E2E (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +25,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Clippy
+      - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit & S3 protocol integration tests
         run: cargo test --workspace --locked
@@ -44,14 +45,122 @@ jobs:
             }
           '
 
-  windows:
-    name: Rust (Windows MSVC build)
+  build-linux:
+    name: Build Linux (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64 (glibc + static musl)
+            os: ubuntu-latest
+            gnu_target: x86_64-unknown-linux-gnu
+            musl_target: x86_64-unknown-linux-musl
+            gnu_archive: shardveil-linux-x86_64.tar.gz
+            musl_archive: shardveil-linux-x86_64-musl.tar.gz
+            musl_cc_env: CC_x86_64_unknown_linux_musl
+            run_native_tests: false
+          - label: ARM64 (glibc + static musl)
+            os: ubuntu-24.04-arm
+            gnu_target: aarch64-unknown-linux-gnu
+            musl_target: aarch64-unknown-linux-musl
+            gnu_archive: shardveil-linux-aarch64.tar.gz
+            musl_archive: shardveil-linux-aarch64-musl.tar.gz
+            musl_cc_env: CC_aarch64_unknown_linux_musl
+            run_native_tests: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.gnu_target }},${{ matrix.musl_target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Run native tests on ARM64 Linux
+        if: matrix.run_native_tests
+        run: cargo test --workspace --locked
+      - name: Build release binaries (glibc & static musl)
+        run: |
+          cargo build --release --locked --target ${{ matrix.gnu_target }} --bins
+          env "${{ matrix.musl_cc_env }}=musl-gcc" \
+            cargo build --release --locked --target ${{ matrix.musl_target }} --bins
+      - name: Smoke test both binaries
+        run: |
+          ./target/${{ matrix.gnu_target }}/release/shardveil --version
+          ./target/${{ matrix.gnu_target }}/release/shardveil-s3 --version
+          ./target/${{ matrix.musl_target }}/release/shardveil --version
+          ./target/${{ matrix.musl_target }}/release/shardveil-s3 --version
+      - name: Package Linux tarballs
+        run: |
+          mkdir -p dist
+          for pair in "${{ matrix.gnu_target }}:${{ matrix.gnu_archive }}" "${{ matrix.musl_target }}:${{ matrix.musl_archive }}"; do
+            target="${pair%%:*}"
+            archive="${pair##*:}"
+            rm -rf dist/pkg
+            mkdir -p dist/pkg
+            cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp install.sh README.md LICENSE dist/pkg/
+            tar -czf "dist/${archive}" -C dist/pkg .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.gnu_target }}
+          path: |
+            dist/${{ matrix.gnu_archive }}
+            dist/${{ matrix.musl_archive }}
+
+  build-macos:
+    name: Build & Test macOS (Apple Silicon + Intel)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Run native macOS tests & live E2E
+        run: |
+          cargo test --workspace --locked
+          ./scripts/test-e2e.sh
+      - name: Build release binaries (aarch64 & x86_64)
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin --bins
+          cargo build --release --locked --target x86_64-apple-darwin --bins
+      - name: Smoke test macOS ARM64 binaries
+        run: |
+          ./target/aarch64-apple-darwin/release/shardveil --version
+          ./target/aarch64-apple-darwin/release/shardveil-s3 --version
+      - name: Package macOS tarballs
+        run: |
+          mkdir -p dist
+          for pair in "aarch64-apple-darwin:shardveil-macos-aarch64.tar.gz" "x86_64-apple-darwin:shardveil-macos-x86_64.tar.gz"; do
+            target="${pair%%:*}"
+            archive="${pair##*:}"
+            rm -rf dist/pkg
+            mkdir -p dist/pkg
+            cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp install.sh README.md LICENSE dist/pkg/
+            tar -czf "dist/${archive}" -C dist/pkg .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: |
+            dist/shardveil-macos-aarch64.tar.gz
+            dist/shardveil-macos-x86_64.tar.gz
+
+  build-windows:
+    name: Build & Test Windows (x86_64 + ARM64 MSVC)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - name: Verify install.ps1 syntax on Windows PowerShell
         shell: powershell
@@ -63,15 +172,67 @@ jobs:
             $errors | ForEach-Object { Write-Error "install.ps1:$($_.Extent.StartLineNumber): $($_.Message)" }
             exit 1
           }
-      - name: Build release binaries
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc --bins
-
-  macos:
-    name: Rust (macOS build)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build & test on macOS
+      - name: Run native Windows tests
         run: cargo test --workspace --locked
+      - name: Build release binaries (x86_64 & ARM64 MSVC)
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bins
+          cargo build --release --locked --target aarch64-pc-windows-msvc --bins
+      - name: Smoke test Windows x86_64 binaries
+        shell: pwsh
+        run: |
+          .\target\x86_64-pc-windows-msvc\release\shardveil.exe --version
+          .\target\x86_64-pc-windows-msvc\release\shardveil-s3.exe --version
+      - name: Package Windows zips
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $targets = @(
+            @{ Target = "x86_64-pc-windows-msvc";  Archive = "shardveil-windows-x86_64.zip" },
+            @{ Target = "aarch64-pc-windows-msvc"; Archive = "shardveil-windows-aarch64.zip" }
+          )
+          foreach ($t in $targets) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist\pkg
+            New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
+            Copy-Item "target\$($t.Target)\release\shardveil.exe" dist\pkg\
+            Copy-Item "target\$($t.Target)\release\shardveil-s3.exe" dist\pkg\
+            Copy-Item install.ps1, README.md, LICENSE dist\pkg\
+            Compress-Archive -Path dist\pkg\* -DestinationPath "dist\$($t.Archive)" -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-all
+          path: |
+            dist/shardveil-windows-x86_64.zip
+            dist/shardveil-windows-aarch64.zip
+
+  verify-artifacts:
+    name: Verify Multi-Platform Artifacts & SHA256SUMS
+    needs: [lint-and-e2e, build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate and verify SHA256SUMS across all 8 platform builds
+        run: |
+          cd artifacts
+          ls -lh
+          for f in \
+            shardveil-linux-x86_64.tar.gz \
+            shardveil-linux-x86_64-musl.tar.gz \
+            shardveil-linux-aarch64.tar.gz \
+            shardveil-linux-aarch64-musl.tar.gz \
+            shardveil-macos-aarch64.tar.gz \
+            shardveil-macos-x86_64.tar.gz \
+            shardveil-windows-x86_64.zip \
+            shardveil-windows-aarch64.zip; do
+            test -f "$f"
+          done
+          sha256sum shardveil-*.tar.gz shardveil-*.zip > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shardveil-all-platforms-sha256sums
+          path: artifacts/SHA256SUMS

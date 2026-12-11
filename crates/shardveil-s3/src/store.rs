@@ -747,9 +747,28 @@ fn atomic_write_file(staging_dir: &Path, dst: &Path, data: &[u8]) -> anyhow::Res
         std::fs::create_dir_all(parent)?;
     }
     let tmp = staging_dir.join(format!("tmp-{}", Uuid::new_v4()));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, dst)?;
-    Ok(())
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+
+    // Retry briefly on transient Windows ERROR_SHARING_VIOLATION / AV scan locks.
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match std::fs::rename(&tmp, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.expect("rename failed").into())
 }
 
 fn load_bucket_meta(bucket_dir: &Path) -> Option<DateTime<Utc>> {
