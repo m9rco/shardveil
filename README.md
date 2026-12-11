@@ -37,7 +37,7 @@
 - **隐蔽混合流量代理（SOCKS5 + HTTP/HTTPS）+ SSH 隧道**：`proxy-client` / `proxy-server` 单端口自动识别 **SOCKS5h（远端 DNS 零泄露）**、**HTTPS `CONNECT`** 与 **明文 HTTP 代理**，内置 20ms 多流合并、`--auth` 鉴权与 `--block-private` SSRF 出口防护。
 - **动态 AIMD 速率与云费用护栏**：每桶独立 AIMD 自适应防限流（遇 `429`/`503` 自动半减退避）+ 60 秒滑动流量预算上限 + `304 Not Modified` 零流量空闲轮询。
 - **高阶扩展（按需启用）**：支持**多云多桶横向分片（`KeyedSpread`）+ Reed-Solomon GF(2⁸) 容灾**（单云沦陷零泄露、整云宕机无损自愈），并可选附带自建零知识服务端 `shardveil-s3`。
-- **多端 CLI + 原生 iOS / macOS 伴侣端**：CI 自动构建 8 个桌面/服务器目标平台（默认写入 Bash/Zsh/Fish/PowerShell 补全），并提供**零 FFI 纯 Swift + Apple `CryptoKit` 原生 iOS 17+ / macOS 14+ 伴侣端**（`apple/`）。
+- **多端 CLI + 跨平台桌面控制面板 + 原生 iOS / macOS 伴侣端**：CI 自动构建 8 个桌面/服务器目标平台（附带零依赖纯 Rust 桌面客户端 **`shardveil-desktop` / `shardveil ui`**，一键接管 Win/Mac/Linux 系统代理并离线生成 `ss://` 二维码，默认写入 Bash/Zsh/Fish/PowerShell 补全），并提供**零 FFI 纯 Swift + Apple `CryptoKit` 原生 iOS 17+ / macOS 14+ 伴侣端**（含 Serverless 代理出口、`CoreImage` 离线扫码与 `NEPacketTunnelProvider` 扩展骨架）。
 
 ---
 
@@ -145,9 +145,11 @@ shardveil proxy-client ops --listen 127.0.0.1:10808             # 本机入口�
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h 零本地 DNS 泄露
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS 代理
 
-# 3b. 免 VPS 无服务器出口（Cloudflare Workers Free Plan + R2 双入口 1A+1B，见 workers/shardveil-cf-exit/）
+# 3b. 免 VPS 无服务器出口（Cloudflare Workers Free Plan + R2 出口 1A/1B）与跨平台桌面客户端
 # cd workers/shardveil-cf-exit && ./deploy.sh
+# shardveil-desktop                                               # Win/Mac/Linux 桌面控制面板 (http://127.0.0.1:10888)
 # shardveil proxy-client --cf-worker wss://<your-worker>/ws --worker-token "$TOKEN" --listen 127.0.0.1:10808
+# shardveil ss-server --listen 127.0.0.1:8443 --ss-password "$SS_PASS" --block-private   # 可选：自建标准 SS-over-WS 出口 (Entry 1C)
 
 # 4. 固定目标 SSH 隧道 & 消息/文件（支持单次 --mode / --real-shards 覆盖）
 shardveil tunnel-server ops --target 127.0.0.1:22

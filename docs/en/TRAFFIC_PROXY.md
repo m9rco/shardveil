@@ -149,3 +149,52 @@ shardveil proxy-client cf-exit --listen 127.0.0.1:10809
 > - **Trust boundary**: In serverless exit mode, Cloudflare's edge worker terminates the tunnel; destination HTTPS sites remain protected end-to-end by TLS.
 > - **Platform constraints**: `cloudflare:sockets` supports TCP only (no UDP or port 25 SMTP) and restricts connecting directly to Cloudflare-proxied CDN IPs (configure `FALLBACK_PROXY_IP` if needed). Bind a custom domain in the Cloudflare Dashboard if `*.workers.dev` is restricted in your network.
 
+---
+
+## Cross-Platform Desktop Client (Win / macOS / Linux) & Entry 1C (`SS-over-WS`)
+
+### 1. Pure-Rust Desktop Control Panel (`shardveil-desktop` / `shardveil ui`)
+
+Release bundles and installers ship a standalone lightweight **`shardveil-desktop`** binary (also launchable via `shardveil ui`) with zero C / WebView2 / X11 runtime dependencies, serving an embedded dark dashboard at `http://127.0.0.1:10888`:
+
+```sh
+# Standalone binary (Windows users can double-click shardveil-desktop.exe)
+shardveil-desktop
+
+# Or launch via main CLI
+shardveil ui --ui-listen 127.0.0.1:10888
+```
+
+Highlights:
+- **Unified Triple-Entry Dashboard**: Switch cleanly between **Entry 1C (`SS-over-WS`)**, **Entry 1B (`Worker Direct WS`)**, and **Entry 1A (`R2 / S3 Channel`)**.
+- **One-Click OS System Proxy**: Native toggle for **macOS (`networksetup`)**, **Windows Registry (`Internet Settings`)**, and **Linux (`gsettings`)**, automatically restored on disconnect or `Ctrl+C`.
+- **Offline SVG QR & Live Probe**: Generates offline `ss://` QR codes, copies Clash YAML / Sing-box JSON, and probes `/_shardveil/healthz` latency & live exit IP.
+
+### 2. Standard Shadowsocks-over-WS (Entry 1C · `aes-256-gcm` + `v2ray-plugin`)
+
+ShardVeil implements standard SIP002/SIP003 Shadowsocks AEAD (`aes-256-gcm`) over WebSocket — wire-compatible with **Shadowrocket, Stash, Surge, Clash Meta / Mihomo, Sing-box, and v2rayN**:
+
+```sh
+# 1. Self-hosted single-binary Entry 1C exit (front with Caddy/Nginx TLS for wss://<domain>/ss)
+shardveil ss-server \
+  --listen 127.0.0.1:8443 \
+  --path /ss \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --block-private
+
+# 2. Connect using the Rust mixed SOCKS5h + HTTP/HTTPS client
+shardveil proxy-client \
+  --ss-ws "wss://your-node.example.com/ss" \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --listen 127.0.0.1:10808
+
+# 3. Export ss:// URI, Clash YAML, and Sing-box JSON for mobile QR scanning
+shardveil ss-export \
+  --ss-ws "wss://your-node.example.com/ss" \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --tag "ShardVeil-1C"
+```
+
+> [!WARNING]
+> **Cloudflare Hosted Workers Policy Note (Entry 1C)**: While `workers/shardveil-cf-exit` implements Entry 1C and passes local `wrangler dev` E2E at `22 ms` (64 KiB SHA-256 verified), empirical deployment testing confirms that Cloudflare's automated Workers abuse scanner flags Shadowsocks/`v2ray-plugin` scripts on hosted Workers (returning `1101` / `522`). Use **Entry 1B (`/ws`)** or **Entry 1A (R2 S3)** on hosted Cloudflare Workers, and use self-hosted **`shardveil ss-server` + Caddy/Nginx TLS** for production `ss://` WebSocket exits.
+

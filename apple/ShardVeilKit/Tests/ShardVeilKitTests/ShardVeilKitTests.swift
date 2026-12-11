@@ -385,6 +385,56 @@ final class ShardVeilKitTests: XCTestCase {
         XCTAssertLessThan(t3.currentRps, t2.currentRps)
     }
 
+    // MARK: - Serverless Proxy Exit (Entry 1C SIP002/SIP003 Export Parity)
+
+    func testServerlessSSExportMatchesRustAndWorkerSip003Spec() throws {
+        let bundle = try ServerlessProxyExporter.buildSSBundle(
+            endpointUrl: "https://sv.example.com",
+            password: "secret123",
+            tag: "ShardVeil"
+        )
+        XCTAssertEqual(bundle.cipher, "aes-256-gcm")
+        XCTAssertEqual(bundle.server, "sv.example.com")
+        XCTAssertEqual(bundle.port, 443)
+        XCTAssertTrue(bundle.tls)
+        XCTAssertEqual(bundle.path, "/ss")
+        XCTAssertTrue(bundle.ssUri.hasPrefix("ss://"))
+        XCTAssertTrue(bundle.ssUri.contains("v2ray-plugin"), "Unreserved hyphen must not be percent-encoded")
+        XCTAssertTrue(bundle.ssUri.contains("sv.example.com:443"))
+        XCTAssertTrue(bundle.clashYaml.contains("plugin: v2ray-plugin"))
+        XCTAssertTrue(bundle.clashYaml.contains("tls: true"))
+        XCTAssertTrue(bundle.singboxJson.contains("\"type\" : \"shadowsocks\"") || bundle.singboxJson.contains("\"type\": \"shadowsocks\""))
+
+        // Plain HTTP -> ws:// normalization with custom port and path
+        let localBundle = try ServerlessProxyExporter.buildSSBundle(
+            endpointUrl: "http://127.0.0.1:8443/custom",
+            password: "local-pass",
+            tag: "LocalNode"
+        )
+        XCTAssertFalse(localBundle.tls)
+        XCTAssertEqual(localBundle.port, 8443)
+        XCTAssertEqual(localBundle.path, "/custom")
+        XCTAssertFalse(localBundle.ssUri.contains("tls%3B"))
+
+        // Empty password must fail cleanly
+        XCTAssertThrowsError(
+            try ServerlessProxyExporter.buildSSBundle(endpointUrl: "wss://sv.example.com/ss", password: "  ")
+        )
+
+        // Codable roundtrip for persisted profile
+        let prof = ServerlessProxyProfile(
+            name: "Edge-1C",
+            mode: .ssWs,
+            endpointUrl: "wss://sv.example.com/ss",
+            passwordOrToken: "secret123",
+            s3ChannelName: "cf-exit",
+            localListenPort: 10808
+        )
+        let encoded = try JSONEncoder().encode(prof)
+        let decoded = try JSONDecoder().decode(ServerlessProxyProfile.self, from: encoded)
+        XCTAssertEqual(decoded, prof)
+    }
+
     // MARK: - Live Rust <-> Swift Cross-Language Interop (activated by scripts/test-apple-parity.sh)
 
     func testLiveRustSwiftInterop() async throws {

@@ -1,18 +1,16 @@
 //! `shardveil` — End-to-End Encrypted Covert S3 Communication & Tunnel CLI / Daemon.
 
-mod config;
-mod proxy;
-mod tunnel;
+use shardveil_agent::{config, desktop_ui, proxy, ss_ws, tunnel};
 
-use crate::config::{
-    ChannelOpenOverrides, ChannelProfile, ExtraBucketProfile, list_channels, load_channel,
-    load_cursor, load_identity, load_or_create_identity, open_channel_from_profile, save_channel,
-    save_cursor,
-};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose};
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
+use config::{
+    ChannelOpenOverrides, ChannelProfile, ExtraBucketProfile, list_channels, load_channel,
+    load_cursor, load_identity, load_or_create_identity, open_channel_from_profile, save_channel,
+    save_cursor,
+};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{ChannelPairingUri, PublicIdentity};
 use shardveil_core::idex::{EXT_TAG_MIGRATION_NOTE, IdexExtensionTlv, IdexMagic};
@@ -236,16 +234,22 @@ enum Commands {
     },
 
     /// Run a local mixed SOCKS5 + HTTP/HTTPS traffic proxy listener (`127.0.0.1:10808`).
-    /// Supports both S3-backed channels (`<channel>`) and Cloudflare Workers Entry 1B (`--cf-worker`).
+    /// Supports S3 channels (`<channel>`), Entry 1B (`--cf-worker`), and Entry 1C Shadowsocks-over-WS (`--ss-ws`).
     ProxyClient {
-        /// Configured S3 channel name (omit when using `--cf-worker`).
+        /// Configured S3 channel name (omit when using `--cf-worker` or `--ss-ws`).
         channel: Option<String>,
-        /// Cloudflare Worker Entry 1B WebSocket endpoint (e.g. `wss://exit.example.com/ws`).
+        /// Cloudflare Worker Entry 1B WebSocket endpoint (e.g. `wss://sv.example.com/ws`).
         #[arg(long = "cf-worker")]
         cf_worker: Option<String>,
         /// Bearer token for `--cf-worker` authentication (or set `SHARDVEIL_WORKER_TOKEN`).
         #[arg(long = "worker-token", env = "SHARDVEIL_WORKER_TOKEN")]
         worker_token: Option<String>,
+        /// Standard Shadowsocks AEAD (`aes-256-gcm`) over WebSocket endpoint (e.g. `wss://sv.example.com/ss`).
+        #[arg(long = "ss-ws")]
+        ss_ws: Option<String>,
+        /// Password for `--ss-ws` (or set `SHARDVEIL_SS_PASSWORD`).
+        #[arg(long = "ss-password", env = "SHARDVEIL_SS_PASSWORD")]
+        ss_password: Option<String>,
         /// Local mixed proxy listen address (auto-detects SOCKS5 & HTTP/HTTPS CONNECT).
         #[arg(long, default_value = "127.0.0.1:10808")]
         listen: SocketAddr,
@@ -264,6 +268,62 @@ enum Commands {
         /// Pacing profile override (stealth, balanced, performance).
         #[arg(long)]
         pacing: Option<String>,
+    },
+
+    /// Export standard Shadowsocks-over-WebSocket (`ss://` SIP002/SIP003, Clash YAML, Sing-box JSON)
+    /// configs for iOS (Shadowrocket/Stash/Surge), macOS (Clash Verge), and Windows (v2rayN).
+    SsExport {
+        /// Shadowsocks-over-WS endpoint (e.g. `wss://sv.example.com/ss` or `https://sv.example.com`).
+        #[arg(long = "ss-ws")]
+        ss_ws: String,
+        /// Shadowsocks AEAD (`aes-256-gcm`) password (or set `SHARDVEIL_SS_PASSWORD`).
+        #[arg(long = "ss-password", env = "SHARDVEIL_SS_PASSWORD")]
+        ss_password: String,
+        /// Profile display name / node tag.
+        #[arg(long, default_value = "ShardVeil-CF")]
+        tag: String,
+        /// Output format (`all`, `uri`, `clash`, `singbox`, `json`).
+        #[arg(long, default_value = "all")]
+        format: String,
+    },
+
+    /// Run a self-hosted standard Shadowsocks AEAD (`aes-256-gcm`) over WebSocket (`v2ray-plugin`) exit server.
+    /// Pair with Caddy/Nginx TLS for `wss://<domain>/ss`, compatible with `shardveil-desktop`, Shadowrocket, Clash, and v2rayN.
+    SsServer {
+        /// Local listen address (e.g. `0.0.0.0:8443` or `127.0.0.1:8443` behind Caddy/Nginx).
+        #[arg(long, default_value = "127.0.0.1:8443")]
+        listen: SocketAddr,
+        /// WebSocket upgrade path (default `/ss`).
+        #[arg(long, default_value = "/ss")]
+        path: String,
+        /// Shadowsocks AEAD (`aes-256-gcm`) password (or set `SHARDVEIL_SS_PASSWORD`).
+        #[arg(long = "ss-password", env = "SHARDVEIL_SS_PASSWORD")]
+        ss_password: String,
+        /// Block connections to private, loopback, link-local, and multicast IPs (SSRF guard).
+        #[arg(long, default_value_t = false)]
+        block_private: bool,
+        /// Optional repeatable host/domain allowlist (exact match or `*.example.com`).
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
+        /// Optional repeatable host/domain denylist (exact match or `*.internal`).
+        #[arg(long = "deny-host")]
+        deny_hosts: Vec<String>,
+        /// Outbound TCP dial timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        connect_timeout_secs: u64,
+    },
+
+    /// Launch the cross-platform embedded Desktop Proxy Control Panel (`http://127.0.0.1:10888`).
+    Ui {
+        /// Local control panel listen address.
+        #[arg(long, default_value = "127.0.0.1:10888")]
+        ui_listen: SocketAddr,
+        /// Do not auto-open the system browser on startup.
+        #[arg(long, default_value_t = false)]
+        no_browser: bool,
+        /// Auto-start the saved proxy profile on startup.
+        #[arg(long, default_value_t = false)]
+        auto_connect: bool,
     },
 
     /// Benchmark round-trip latency and dynamic rate telemetry for a configured channel.
@@ -1006,6 +1066,8 @@ async fn main() -> Result<()> {
             channel,
             cf_worker,
             worker_token,
+            ss_ws,
+            ss_password,
             listen,
             auth,
             mode,
@@ -1014,6 +1076,15 @@ async fn main() -> Result<()> {
             pacing,
         } => {
             let parsed_auth = auth.as_deref().map(proxy::ProxyAuth::parse).transpose()?;
+            if let Some(ss_url) = ss_ws {
+                let pass = ss_password.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--ss-password <PASS> (or SHARDVEIL_SS_PASSWORD env) is required with --ss-ws"
+                    )
+                })?;
+                proxy::run_proxy_client_ss_ws(ss_url, pass, listen, parsed_auth).await?;
+                return Ok(());
+            }
             if let Some(worker_url) = cf_worker {
                 let token = worker_token.ok_or_else(|| {
                     anyhow::anyhow!(
@@ -1026,7 +1097,7 @@ async fn main() -> Result<()> {
 
             let channel_name = channel.ok_or_else(|| {
                 anyhow::anyhow!(
-                    "provide either a configured <channel> name or --cf-worker <wss://.../ws>"
+                    "provide a <channel> name, --cf-worker <wss://.../ws>, or --ss-ws <wss://.../ss>"
                 )
             })?;
             let kp = load_identity()?;
@@ -1066,6 +1137,62 @@ async fn main() -> Result<()> {
                 },
             )?);
             proxy::run_proxy_client(tx_ch, rx_ch, listen, parsed_auth).await?;
+        }
+
+        Commands::SsExport {
+            ss_ws,
+            ss_password,
+            tag,
+            format,
+        } => {
+            let bundle = ss_ws::build_ss_client_bundle(&ss_ws, &ss_password, &tag)?;
+            match format.trim().to_ascii_lowercase().as_str() {
+                "uri" => println!("{}", bundle.ss_uri),
+                "clash" => println!("{}", bundle.clash_yaml),
+                "singbox" => println!("{}", bundle.singbox_json),
+                "json" => println!("{}", serde_json::to_string_pretty(&bundle)?),
+                "all" => {
+                    println!(
+                        "=== Shadowsocks SIP002/SIP003 URI (Shadowrocket / v2rayN / Stash) ==="
+                    );
+                    println!("{}\n", bundle.ss_uri);
+                    println!("=== Clash Meta / Mihomo / Clash Verge YAML ===");
+                    println!("{}\n", bundle.clash_yaml);
+                    println!("=== Sing-box Outbound JSON ===");
+                    println!("{}", bundle.singbox_json);
+                }
+                other => {
+                    anyhow::bail!(
+                        "unsupported --format '{other}'; expected all, uri, clash, singbox, or json"
+                    );
+                }
+            }
+        }
+
+        Commands::SsServer {
+            listen,
+            path,
+            ss_password,
+            block_private,
+            allow_hosts,
+            deny_hosts,
+            connect_timeout_secs,
+        } => {
+            let policy = proxy::ProxyServerPolicy {
+                block_private,
+                allow_hosts,
+                deny_hosts,
+                connect_timeout: std::time::Duration::from_secs(connect_timeout_secs.max(1)),
+            };
+            proxy::run_ss_ws_server(listen, path, ss_password, policy).await?;
+        }
+
+        Commands::Ui {
+            ui_listen,
+            no_browser,
+            auto_connect,
+        } => {
+            desktop_ui::run_desktop_ui(ui_listen, !no_browser, auto_connect).await?;
         }
 
         Commands::Bench {

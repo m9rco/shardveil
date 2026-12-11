@@ -9,6 +9,10 @@ S3_SECRET_KEY=SECRET_SHARDVEIL_LOCAL_KEY_2026
 # If omitted, falls back to S3_SECRET_KEY.
 WORKER_TOKEN=SHARDVEIL_WS_LOCAL_TOKEN_2026
 
+# Shadowsocks AEAD (`aes-256-gcm`) password for Entry 1C (`/ss`, v2ray-plugin compatible)
+# If omitted, falls back to WORKER_TOKEN.
+SS_PASSWORD=SHARDVEIL_SS_LOCAL_PASS_2026
+
 # 32-byte base64 master seed for the Worker's ShardVeil Ed25519 + X25519 identity (Entry 1A)
 # Generate with: `openssl rand -base64 32`
 WORKER_MASTER_SEED_B64=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=

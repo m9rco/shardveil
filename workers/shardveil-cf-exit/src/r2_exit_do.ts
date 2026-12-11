@@ -58,6 +58,8 @@ export interface CfExitEnv extends EnvPolicyVars {
   CHANNEL_NAMESPACE?: string;
   LONG_POLL_MS?: string;
   WS_PATH?: string;
+  SS_WS_PATH?: string;
+  SS_PASSWORD?: string;
   CAMOUFLAGE_TITLE?: string;
 }
 

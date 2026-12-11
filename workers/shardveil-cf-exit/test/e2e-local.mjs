@@ -236,6 +236,7 @@ async function main() {
     const s3AccessKey = "SVE2E" + crypto.randomBytes(8).toString("hex").toUpperCase();
     const s3SecretKey = crypto.randomBytes(20).toString("hex");
     const workerToken = crypto.randomBytes(20).toString("hex");
+    const ssPassword = crypto.randomBytes(16).toString("hex");
     const workerSeedB64 = crypto.randomBytes(32).toString("base64");
 
     fs.writeFileSync(
@@ -244,6 +245,7 @@ async function main() {
         `S3_ACCESS_KEY=${s3AccessKey}`,
         `S3_SECRET_KEY=${s3SecretKey}`,
         `WORKER_TOKEN=${workerToken}`,
+        `SS_PASSWORD=${ssPassword}`,
         `WORKER_MASTER_SEED_B64=${workerSeedB64}`,
         `CLIENT_PEER_IDENTITY=${clientPublicLine}`,
         "",
@@ -508,8 +510,103 @@ async function main() {
     );
     log("  [PASS] 1A 64 KiB deflate-raw + R2 S3 streaming integrity (SHA-256 verified)");
 
+    // =========================================================================
+    // TEST SUITE 3: Entry 1C — Standard Shadowsocks AEAD over WebSocket (`/ss`)
+    // =========================================================================
+    const unauthSsCfg = await fetch(`${workerBase}/_shardveil/ss-config`);
+    assert.equal(unauthSsCfg.status, 403, "unauthenticated /_shardveil/ss-config must be 403");
+    const ssCfgRes = await fetch(`${workerBase}/_shardveil/ss-config`, {
+      headers: { Authorization: `Bearer ${workerToken}` },
+    });
+    assert.equal(ssCfgRes.status, 200);
+    const ssCfg = await ssCfgRes.json();
+    assert.equal(ssCfg.cipher, "aes-256-gcm");
+    assert.match(ssCfg.ss_uri, /^ss:\/\//);
+    assert.match(ssCfg.clash_yaml, /plugin: v2ray-plugin/);
+
+    const port1c = await getFreePort();
+    log(`Starting Entry 1C SS-over-WS proxy-client on 127.0.0.1:${port1c}...`);
+    const proxy1c = spawnTracked(
+      shardveilBin,
+      [
+        "proxy-client",
+        "--ss-ws",
+        `ws://127.0.0.1:${workerPort}/ss`,
+        "--ss-password",
+        ssPassword,
+        "--listen",
+        `127.0.0.1:${port1c}`,
+      ],
+      { env: initEnv },
+    );
+    await waitForPort(port1c);
+
+    const t1cStart = Date.now();
+    const r1cSocks = await curlRequest([
+      "--socks5-hostname",
+      `127.0.0.1:${port1c}`,
+      `http://127.0.0.1:${origin.port}/echo?entry=1c-ss-socks5`,
+    ]);
+    assert.equal(
+      r1cSocks.code,
+      0,
+      `1C SS-WS SOCKS5 failed: ${r1cSocks.stderr}\nProxy1C:\n${proxy1c.getLogs()}\nWrangler:\n${wrangler.getLogs()}`,
+    );
+    assert.equal(JSON.parse(r1cSocks.stdout.toString()).entry, "1c-ss-socks5");
+    const rtt1cMs = Date.now() - t1cStart;
+    log(`  [PASS] 1C SS-over-WS SOCKS5h (${rtt1cMs} ms)`);
+
+    const r1cConnect = await curlRequest([
+      "-p",
+      "-x",
+      `http://127.0.0.1:${port1c}`,
+      `http://127.0.0.1:${origin.port}/echo?entry=1c-ss-connect`,
+    ]);
+    assert.equal(r1cConnect.code, 0, `1C SS-WS HTTP CONNECT failed: ${r1cConnect.stderr}`);
+    assert.equal(JSON.parse(r1cConnect.stdout.toString()).entry, "1c-ss-connect");
+    log("  [PASS] 1C SS-over-WS HTTP CONNECT");
+
+    const r1cLarge = await curlRequest([
+      "--socks5-hostname",
+      `127.0.0.1:${port1c}`,
+      `http://127.0.0.1:${origin.port}/large`,
+    ]);
+    assert.equal(r1cLarge.code, 0, `1C SS-WS 64KiB transfer failed: ${r1cLarge.stderr}`);
+    assert.equal(r1cLarge.stdout.length, origin.largeLen);
+    assert.equal(
+      crypto.createHash("sha256").update(r1cLarge.stdout).digest("hex"),
+      origin.largeSha256,
+    );
+    log("  [PASS] 1C SS-over-WS 64 KiB multi-chunk AEAD integrity (SHA-256 verified)");
+
+    // Wrong SS password must fail cleanly
+    const port1cBad = await getFreePort();
+    spawnTracked(
+      shardveilBin,
+      [
+        "proxy-client",
+        "--ss-ws",
+        `ws://127.0.0.1:${workerPort}/ss`,
+        "--ss-password",
+        "wrong-ss-password",
+        "--listen",
+        `127.0.0.1:${port1cBad}`,
+      ],
+      { env: initEnv },
+    );
+    await waitForPort(port1cBad);
+    const r1cBad = await curlRequest([
+      "--socks5-hostname",
+      `127.0.0.1:${port1cBad}`,
+      `http://127.0.0.1:${origin.port}/echo`,
+    ]);
+    assert.notEqual(r1cBad.code, 0, "Wrong SS password must be rejected");
+    log("  [PASS] 1C SS-over-WS wrong password silent drop");
+
     log("================================================================");
-    log(`ALL DUAL-ENTRY E2E CHECKS PASSED! (1B RTT=${rtt1bMs}ms | 1A hot RTT=${rtt1aHotMs}ms)`);
+    log(
+      `ALL TRIPLE-ENTRY E2E CHECKS PASSED! (1B=${rtt1bMs}ms | 1C-SS=${rtt1cMs}ms | 1A=${rtt1aHotMs}ms)`,
+    );
     log("================================================================");
   } finally {
     for (const p of procs) {

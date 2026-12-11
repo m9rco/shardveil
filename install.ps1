@@ -74,6 +74,14 @@ try {
         Write-Host "Installed $(Join-Path $InstallDir $Exe)"
     }
 
+    if ($Role -eq "agent" -or $Role -eq "both") {
+        $DesktopSrc = Join-Path $TmpDir "shardveil-desktop.exe"
+        if (Test-Path $DesktopSrc) {
+            Copy-Item -Force $DesktopSrc (Join-Path $InstallDir "shardveil-desktop.exe")
+            Write-Host "Installed $(Join-Path $InstallDir 'shardveil-desktop.exe')"
+        }
+    }
+
     # Add InstallDir to user PATH if missing
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $UserPath) { $UserPath = "" }

@@ -7,7 +7,26 @@ struct ChannelListView: View {
     @Binding var showIdentity: Bool
 
     var body: some View {
-        List(selection: $store.selectedChannelId) {
+        List(selection: $store.selectedDestination) {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "network.badge.shield.half.filled")
+                        .foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Serverless 代理出口")
+                            .font(.subheadline.weight(.semibold))
+                        Text(store.proxyProfile.mode.shortBadge + " · 扫码 / 探测")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+                .tag(SidebarDestination.proxyExit)
+            } header: {
+                Text("流量代理 (1C / 1B / 1A)")
+            }
+
             Section {
                 if store.channels.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -25,7 +44,7 @@ struct ChannelListView: View {
                             isWatching: store.watchingChannelIds.contains(ch.id),
                             isBusy: store.busyChannelIds.contains(ch.id)
                         )
-                        .tag(ch.id)
+                        .tag(SidebarDestination.channel(ch.id))
                         .contextMenu {
                             Button {
                                 ClipboardHelper.copy(store.exportPairingUri(for: ch))

@@ -36,5 +36,7 @@ DENY_HOSTS = ""
 FALLBACK_PROXY_IP = ""
 # Optional custom WebSocket path for Entry 1B (default `/ws`)
 WS_PATH = "/ws"
+# Optional custom Shadowsocks-over-WebSocket path for Entry 1C (`v2ray-plugin` compatible, default `/ss`)
+SS_WS_PATH = "/ss"
 # Optional camouflage homepage response when unauthenticated browsers visit `/`
 CAMOUFLAGE_TITLE = "Edge Telemetry Storage"

@@ -37,7 +37,7 @@
 - **Covert Mixed Traffic Proxy (SOCKS5 + HTTP/HTTPS) & SSH Tunnel**: `proxy-client` / `proxy-server` expose one unified local port (`127.0.0.1:10808`) auto-detecting **SOCKS5h (remote DNS, zero local DNS leak)**, **HTTPS `CONNECT`**, and **plain HTTP proxying**, with 20 ms multi-stream coalescing, `--auth`, and `--block-private` SSRF protection.
 - **Dynamic AIMD Rate & Cost Guardrails**: Per-bucket AIMD anti-throttling (`429`/`503` halving) + 60-second byte budget cap + `304 Not Modified` zero-egress idle polling.
 - **Optional Extensions**: Scale horizontally across **multiple cloud providers (`KeyedSpread`) + GF(2⁸) Reed-Solomon** to survive full cloud outages with zero single-cloud leakage, or deploy the optional self-hosted `shardveil-s3` server for air-gapped / ephemeral RAM-only relays.
-- **Cross-Platform CLI + Native iOS / macOS Companion**: Automated CI builds for 8 CLI targets (default Bash/Zsh/Fish/PowerShell completions) plus a **zero-FFI pure Swift + Apple `CryptoKit` native iOS 17+ & macOS 14+ app** (`apple/`).
+- **Cross-Platform CLI, Desktop Client & Native iOS / macOS Companion**: Automated CI builds for 8 desktop/server targets (bundling the zero-C-dep pure-Rust **`shardveil-desktop` / `shardveil ui`** control panel with one-click Win/Mac/Linux system proxy toggle & offline `ss://` SVG QR export, plus default Bash/Zsh/Fish/PowerShell completions) and a **zero-FFI pure Swift + Apple `CryptoKit` native iOS 17+ & macOS 14+ app** (with Serverless Proxy UI, `CoreImage` QR export, live probe & `NEPacketTunnelProvider` skeleton).
 
 ---
 
@@ -143,9 +143,11 @@ shardveil proxy-client ops --listen 127.0.0.1:10808             # Local mixed po
 curl --socks5-hostname 127.0.0.1:10808 https://ifconfig.me      # SOCKS5h (zero DNS leak)
 curl -x http://127.0.0.1:10808 https://ifconfig.me              # HTTP/HTTPS proxy
 
-# 3b. Serverless Exit with Zero VPS (Cloudflare Workers Free Plan + R2 Dual-Entry 1A+1B: workers/shardveil-cf-exit/)
+# 3b. Serverless Exit (Cloudflare Workers Free Plan + R2) & Cross-Platform Desktop Client
 # cd workers/shardveil-cf-exit && ./deploy.sh
+# shardveil-desktop                                               # Win/Mac/Linux Desktop UI (http://127.0.0.1:10888)
 # shardveil proxy-client --cf-worker wss://<your-worker>/ws --worker-token "$TOKEN" --listen 127.0.0.1:10808
+# shardveil ss-server --listen 127.0.0.1:8443 --ss-password "$SS_PASS" --block-private   # Optional self-hosted SS-over-WS exit (Entry 1C)
 
 # 4. Fixed-Target SSH Tunnel & Messaging / File Drop (override --mode / --real-shards per command)
 shardveil tunnel-server ops --target 127.0.0.1:22

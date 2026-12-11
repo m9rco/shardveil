@@ -149,3 +149,52 @@ shardveil proxy-client cf-exit --listen 127.0.0.1:10809
 > - **安全边界**：无服务器出口模式中，代理出口位于 Cloudflare 边缘节点（而非你的私密服务器）；目标 HTTPS 站点仍由 TLS 端到端保护。
 > - **平台限制**：`cloudflare:sockets` 仅支持 TCP（不含 UDP/SMTP 25），且默认限制直连 Cloudflare 自家 CDN IP（可按需配置 `FALLBACK_PROXY_IP` 回退）；若 `*.workers.dev` 受限，建议在 Cloudflare Dashboard 绑定自定义二级域名。
 
+---
+
+## 跨平台桌面客户端（Windows / macOS / Linux）与 Entry 1C（`SS-over-WS`）
+
+### 1. 纯 Rust 跨平台桌面控制面板（`shardveil-desktop` / `shardveil ui`）
+
+安装脚本默认附带独立轻量桌面程序 **`shardveil-desktop`**（也可以通过 `shardveil ui` 启动），零 C / WebView2 / X11 运行时依赖，自动打开本地控制面板 `http://127.0.0.1:10888`：
+
+```sh
+# 方式 A：直接运行独立桌面二进制（Windows 双击 shardveil-desktop.exe 即可）
+shardveil-desktop
+
+# 方式 B：通过主 CLI 启动（支持 --no-browser 与 --auto-connect）
+shardveil ui --ui-listen 127.0.0.1:10888
+```
+
+核心能力：
+- **三入口统一面板**：一键切换 **Entry 1C (`SS-over-WS`)**、**Entry 1B (`Worker Direct WS`)** 与 **Entry 1A (`R2 / S3 通道`)**；
+- **一键接管 / 恢复系统代理**：原生支持 **macOS (`networksetup`)**、**Windows 注册表 (`Internet Settings`)** 与 **Linux (`gsettings`)**，断开连接或 `Ctrl+C` 退出时自动还原系统代理设置；
+- **离线 SVG 二维码与实时探测**：离线生成标准 `ss://` 二维码（零外网请求），一键复制 Clash YAML / Sing-box JSON，并内置 `/_shardveil/healthz` 延迟与出口 IP 实测。
+
+### 2. 标准 Shadowsocks-over-WS（Entry 1C · `aes-256-gcm` + `v2ray-plugin`）
+
+ShardVeil 原生实现了与 **Shadowrocket / Stash / Surge / Clash Meta / Sing-box / v2rayN** 逐字节互通的标准 Shadowsocks AEAD (`aes-256-gcm`) over WebSocket 协议（SIP002 / SIP003），客户端与自建出口端开箱即用：
+
+```sh
+# 1. 在自有服务器运行单二进制 Entry 1C 出口（前置 Caddy/Nginx TLS 提供 wss://<your-domain>/ss）
+shardveil ss-server \
+  --listen 127.0.0.1:8443 \
+  --path /ss \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --block-private
+
+# 2. 使用 Rust 客户端接入 Entry 1C（本地同时提供 SOCKS5h + HTTP/HTTPS 代理）
+shardveil proxy-client \
+  --ss-ws "wss://your-node.example.com/ss" \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --listen 127.0.0.1:10808
+
+# 3. 一键导出标准 ss:// 链接、Clash YAML 与 Sing-box JSON（供手机端扫码）
+shardveil ss-export \
+  --ss-ws "wss://your-node.example.com/ss" \
+  --ss-password "$SHARDVEIL_SS_PASSWORD" \
+  --tag "ShardVeil-1C"
+```
+
+> [!WARNING]
+> **Cloudflare 托管 Workers 反滥用实测提醒**：虽然 `workers/shardveil-cf-exit` 内置了 Entry 1C 代码且在本地 `wrangler dev` 实测仅 `22 ms`（64 KiB SHA-256 完整通过），但实测部署到 Cloudflare 官方托管 Workers 时，包含 Shadowsocks / `v2ray-plugin` 特征的脚本会触发 Cloudflare 自动扫描拦截（返回 `1101` / `522`）。因此在 **Cloudflare Free Plan 线上环境请使用 Entry 1B (`/ws`) 或 Entry 1A (R2 S3)**；如需运行标准 `ss://` 路径，推荐使用上述自建 **`shardveil ss-server` + Caddy/Nginx TLS**。
+

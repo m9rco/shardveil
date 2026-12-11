@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ShardVeil Desktop · Multi-Entry Proxy Control</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #121a30;
+      --card-2: #18233f;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+      gap: 14px; margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 40px; height: 40px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      display: grid; place-items: center; font-weight: 800; color: #08101f; font-size: 18px;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border); font-size: 12.5px; font-weight: 600;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    .grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: rgba(18, 26, 48, 0.88); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 16px; padding: 18px;
+    }
+    .card h2 { margin: 0 0 14px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
+    .tab {
+      background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 10px; padding: 10px 8px; cursor: pointer; text-align: left; transition: all .15s;
+    }
+    .tab strong { display: block; color: var(--text); font-size: 13px; margin-bottom: 2px; }
+    .tab span { font-size: 11px; }
+    .tab.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
+    input, select, textarea {
+      width: 100%; background: #0d1426; border: 1px solid var(--border); color: var(--text);
+      border-radius: 10px; padding: 9px 11px; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    button.btn {
+      border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+      padding: 9px 15px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button.primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #06101f; border: none;
+    }
+    button.danger { background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.4); color: #fecdd3; }
+    button.ok { background: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 7px 0; border-bottom: 1px dashed var(--border); }
+    .kv:last-child { border-bottom: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .qr-box {
+      background: #ffffff; border-radius: 12px; padding: 12px; display: inline-flex;
+      align-items: center; justify-content: center; margin: 8px 0;
+    }
+    .qr-box svg { width: 176px; height: 176px; display: block; }
+    pre.code {
+      background: #0a1020; border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+      font-size: 11.5px; overflow-x: auto; max-height: 180px; margin: 8px 0; white-space: pre-wrap; word-break: break-all;
+    }
+    .logs {
+      background: #080d1a; border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+      height: 150px; overflow-y: auto; font-size: 11.5px; color: #cbd5e1;
+    }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; background: #1e293b; color: #f8fafc;
+      border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px; font-size: 13px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4); opacity: 0; transition: opacity .2s; pointer-events: none;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">SV</div>
+      <div>
+        <h1>ShardVeil Desktop</h1>
+        <div class="sub">Cross-Platform Proxy Control · Windows / macOS / Linux · Entries 1C / 1B / 1A</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <span class="pill" id="sysproxyPill"><span class="dot" id="sysDot"></span><span id="sysText">系统代理: 关闭</span></span>
+      <span class="pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">未连接</span></span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- Left: Connection & Mode Controls -->
+    <div class="card">
+      <h2>
+        <span>代理连接配置</span>
+        <span class="badge" id="platformBadge">...</span>
+      </h2>
+
+      <div class="tabs">
+        <button class="tab active" data-mode="ss_ws" onclick="selectMode('ss_ws')">
+          <strong>1C · SS-over-WS</strong>
+          <span>标准 Shadowsocks + WS</span>
+        </button>
+        <button class="tab" data-mode="cf_worker" onclick="selectMode('cf_worker')">
+          <strong>1B · Direct WS</strong>
+          <span>无状态极速直连</span>
+        </button>
+        <button class="tab" data-mode="s3_channel" onclick="selectMode('s3_channel')">
+          <strong>1A · R2 / S3 通道</strong>
+          <span>纯 S3 API + Long-Poll</span>
+        </button>
+      </div>
+
+      <div id="pane_ss_ws">
+        <label>Cloudflare Worker SS-over-WS 地址（自定义域名推荐）</label>
+        <input id="ssWsUrl" placeholder="wss://sv.example.com/ss" />
+        <label>Shadowsocks 密码（aes-256-gcm）</label>
+        <input id="ssPassword" type="password" placeholder="对应 Worker 的 SS_PASSWORD" />
+      </div>
+
+      <div id="pane_cf_worker" class="hidden">
+        <label>Cloudflare Worker Direct WS 地址</label>
+        <input id="cfWorkerUrl" placeholder="wss://sv.example.com/ws" />
+        <label>Worker Bearer Token</label>
+        <input id="workerToken" type="password" placeholder="对应 Worker 的 WORKER_TOKEN" />
+      </div>
+
+      <div id="pane_s3_channel" class="hidden">
+        <label>已配置的本机 S3 通道名（`shardveil channel list`）</label>
+        <input id="channelName" placeholder="cf-exit" />
+      </div>
+
+      <div class="row2">
+        <div>
+          <label>本地 Mixed 监听地址（SOCKS5h + HTTP/HTTPS）</label>
+          <input id="listenAddr" value="127.0.0.1:10808" />
+        </div>
+        <div>
+          <label>可选本地代理鉴权（user:pass）</label>
+          <input id="localAuth" placeholder="留空则免鉴权" />
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="btn primary" id="btnConnect" onclick="connectProxy()">启动代理</button>
+        <button class="btn danger hidden" id="btnDisconnect" onclick="disconnectProxy()">停止代理</button>
+        <button class="btn" id="btnSysProxy" onclick="toggleSysProxy()">开启系统代理</button>
+        <button class="btn" onclick="saveProfile()">保存配置</button>
+        <button class="btn ok" onclick="runProbe()">连通与延迟测速</button>
+      </div>
+
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <div class="kv"><span>SOCKS5h (远端 DNS)</span><span class="mono" id="socksHint">socks5h://127.0.0.1:10808</span></div>
+        <div class="kv"><span>HTTP / HTTPS Proxy</span><span class="mono" id="httpHint">http://127.0.0.1:10808</span></div>
+        <div class="kv"><span>最近测速结果</span><span class="mono" id="probeResult">尚未测速</span></div>
+      </div>
+    </div>
+
+    <!-- Right: iOS / Mac / Win SS-over-WS QR & Config Export -->
+    <div class="card">
+      <h2>
+        <span>iOS / Mac / Win 生态导出（Entry 1C）</span>
+        <span class="badge">Shadowrocket / Clash / v2rayN</span>
+      </h2>
+      <p style="font-size:12.5px;color:var(--muted);margin-top:0">
+        使用标准 <code>aes-256-gcm</code> + <code>v2ray-plugin</code> (WebSocket + TLS) 格式。iPhone 免签名直接用 Shadowrocket / Stash / Clash Mi 扫码接入。
+      </p>
+
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+        <div class="qr-box" id="qrContainer"><span style="color:#475569;font-size:12px">填入 1C 地址与密码后点生成</span></div>
+        <div style="flex:1;min-width:180px">
+          <label style="margin-top:0">节点备注名</label>
+          <input id="ssTag" value="ShardVeil-CF" />
+          <div class="actions" style="margin-top:10px">
+            <button class="btn primary" onclick="generateSsExport()">生成二维码与配置</button>
+            <button class="btn" onclick="copyText('ssUriOut')">复制 ss://</button>
+            <button class="btn" onclick="copyText('clashYamlOut')">复制 Clash YAML</button>
+          </div>
+        </div>
+      </div>
+
+      <label>SIP002 / SIP003 <code>ss://</code> 链接（Shadowrocket / v2rayN）</label>
+      <pre class="code mono" id="ssUriOut">—</pre>
+
+      <label>Clash Meta / Mihomo / Clash Verge YAML</label>
+      <pre class="code mono" id="clashYamlOut">—</pre>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h2><span>运行日志</span><button class="btn" style="padding:4px 10px;font-size:11.5px" onclick="refreshStatus()">刷新状态</button></h2>
+    <div class="logs mono" id="logBox"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let currentMode = 'ss_ws';
+let currentStatus = null;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function selectMode(mode) {
+  currentMode = mode;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  ['ss_ws', 'cf_worker', 's3_channel'].forEach(m => {
+    document.getElementById('pane_' + m).classList.toggle('hidden', m !== mode);
+  });
+}
+
+function collectProfile() {
+  return {
+    mode: currentMode,
+    ss_ws_url: document.getElementById('ssWsUrl').value.trim(),
+    ss_password: document.getElementById('ssPassword').value.trim(),
+    cf_worker_url: document.getElementById('cfWorkerUrl').value.trim(),
+    worker_token: document.getElementById('workerToken').value.trim(),
+    channel_name: document.getElementById('channelName').value.trim() || 'cf-exit',
+    listen_addr: document.getElementById('listenAddr').value.trim() || '127.0.0.1:10808',
+    local_auth: document.getElementById('localAuth').value.trim(),
+    ss_tag: document.getElementById('ssTag').value.trim() || 'ShardVeil-CF'
+  };
+}
+
+function applyProfile(p) {
+  if (!p) return;
+  selectMode(p.mode || 'ss_ws');
+  document.getElementById('ssWsUrl').value = p.ss_ws_url || '';
+  document.getElementById('ssPassword').value = p.ss_password || '';
+  document.getElementById('cfWorkerUrl').value = p.cf_worker_url || '';
+  document.getElementById('workerToken').value = p.worker_token || '';
+  document.getElementById('channelName').value = p.channel_name || 'cf-exit';
+  document.getElementById('listenAddr').value = p.listen_addr || '127.0.0.1:10808';
+  document.getElementById('localAuth').value = p.local_auth || '';
+  document.getElementById('ssTag').value = p.ss_tag || 'ShardVeil-CF';
+}
+
+function renderStatus(s) {
+  currentStatus = s;
+  document.getElementById('platformBadge').textContent = s.platform;
+  document.getElementById('connDot').classList.toggle('on', s.running);
+  document.getElementById('connText').textContent = s.running
+    ? `运行中 (${s.active_mode} · ${s.active_listen})`
+    : '未连接';
+  document.getElementById('btnConnect').classList.toggle('hidden', s.running);
+  document.getElementById('btnDisconnect').classList.toggle('hidden', !s.running);
+
+  document.getElementById('sysDot').classList.toggle('on', s.system_proxy_enabled);
+  document.getElementById('sysText').textContent = s.system_proxy_enabled ? '系统代理: 已接管' : '系统代理: 关闭';
+  document.getElementById('btnSysProxy').textContent = s.system_proxy_enabled ? '关闭系统代理' : '开启系统代理';
+
+  const listen = s.active_listen || document.getElementById('listenAddr').value || '127.0.0.1:10808';
+  document.getElementById('socksHint').textContent = 'socks5h://' + listen;
+  document.getElementById('httpHint').textContent = 'http://' + listen;
+  document.getElementById('logBox').textContent = (s.logs || []).join('\n');
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body !== undefined ? 'POST' : 'GET',
+    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+async function refreshStatus(loadProfile = false) {
+  try {
+    const s = await api('/api/status');
+    renderStatus(s);
+    if (loadProfile && s.profile) {
+      applyProfile(s.profile);
+      if (s.profile.ss_ws_url && s.profile.ss_password) {
+        generateSsExport(true);
+      }
+    }
+  } catch (e) {
+    toast('获取状态失败: ' + e.message);
+  }
+}
+
+async function saveProfile() {
+  try {
+    const s = await api('/api/profile', collectProfile());
+    renderStatus(s);
+    toast('配置已保存至 ~/.shardveil/desktop.json');
+  } catch (e) {
+    toast('保存失败: ' + e.message);
+  }
+}
+
+async function connectProxy() {
+  try {
+    const s = await api('/api/connect', collectProfile());
+    renderStatus(s);
+    toast('代理已启动: ' + s.active_listen);
+  } catch (e) {
+    toast('启动失败: ' + e.message);
+  }
+}
+
+async function disconnectProxy() {
+  try {
+    const s = await api('/api/disconnect', {});
+    renderStatus(s);
+    toast('代理已停止');
+  } catch (e) {
+    toast('停止失败: ' + e.message);
+  }
+}
+
+async function toggleSysProxy() {
+  try {
+    const enable = !(currentStatus && currentStatus.system_proxy_enabled);
+    const s = await api('/api/sysproxy', { enable });
+    renderStatus(s);
+    toast(enable ? '已开启系统代理' : '已关闭系统代理');
+  } catch (e) {
+    toast('系统代理切换失败: ' + e.message);
+  }
+}
+
+async function runProbe() {
+  document.getElementById('probeResult').textContent = '测速中...';
+  try {
+    const r = await api('/api/probe', collectProfile());
+    const parts = [];
+    if (r.health_ms != null) parts.push(`Edge Health: ${r.health_ms} ms`);
+    if (r.proxy_ms != null) parts.push(`Proxy Exit: ${r.proxy_ms} ms (${r.exit_ip || 'OK'})`);
+    if (r.note) parts.push(r.note);
+    document.getElementById('probeResult').textContent = parts.join(' | ') || 'OK';
+    toast('测速完成');
+    refreshStatus(false);
+  } catch (e) {
+    document.getElementById('probeResult').textContent = '失败: ' + e.message;
+    toast('测速失败: ' + e.message);
+  }
+}
+
+async function generateSsExport(silent = false) {
+  const p = collectProfile();
+  if (!p.ss_ws_url || !p.ss_password) {
+    if (!silent) toast('请先填写 1C SS-over-WS 地址和密码');
+    return;
+  }
+  try {
+    const data = await api('/api/ss-export', {
+      ss_ws_url: p.ss_ws_url,
+      ss_password: p.ss_password,
+      tag: p.ss_tag,
+    });
+    document.getElementById('ssUriOut').textContent = data.ss_uri;
+    document.getElementById('clashYamlOut').textContent = data.clash_yaml;
+    document.getElementById('qrContainer').innerHTML = data.qr_svg;
+    if (!silent) toast('已生成标准 ss:// 二维码与 Clash 配置');
+  } catch (e) {
+    if (!silent) toast('导出失败: ' + e.message);
+  }
+}
+
+async function copyText(id) {
+  const txt = document.getElementById(id).textContent.trim();
+  if (!txt || txt === '—') return toast('请先生成配置');
+  await navigator.clipboard.writeText(txt);
+  toast('已复制到剪贴板');
+}
+
+refreshStatus(true);
+setInterval(() => refreshStatus(false), 4000);
+</script>
+</body>
+</html>

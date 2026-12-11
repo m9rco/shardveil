@@ -1,14 +1,20 @@
-# ShardVeil Cloudflare Workers + R2 Dual-Entry Serverless Exit (`1A + 1B`)
+# ShardVeil Cloudflare Workers + R2 Serverless Exit (`1A + 1B + 1C`)
 
-在 **Cloudflare Workers Free Plan（\$0/月）+ R2（10 GB 免费）** 上运行的无服务器代理出口，单 Worker 同时提供两套独立入口，**不需要任何自购 VPS**：
+在 **Cloudflare Workers Free Plan（\$0/月）+ R2（10 GB 免费）** 上运行的无服务器代理出口，单工程内置三套协议入口（`1B` / `1A` 面向 Cloudflare 线上部署，`1C` 面向本地 `wrangler dev` / 自托管运行时 / 自建 `shardveil ss-server`）：
 
-| 入口 | 路径 / 协议 | 客户端命令 | 架构与特点 | 典型 RTT | 免费额度 |
+| 入口 | 路径 / 协议 | 客户端命令 | 架构与特点 | 本地 RTT | 适用部署环境 |
 | --- | --- | --- | --- | --- | --- |
-| **1B · Direct WS Exit（推荐日常上网）** | `/ws`（HTTPS + WebSocket + Bearer Token） | `shardveil proxy-client --cf-worker wss://.../ws --worker-token ...` | 无状态 Worker + `cloudflare:sockets` 1:1 TCP 隧道，支持 **0-RTT 首包早传**，零 Durable Object | **30–80 ms** | 10 万条 TCP 连接 / 天 |
-| **1A · R2 S3 + Long-Poll（纯 S3 协议）** | `/<S3_BUCKET>/...`（标准 AWS SigV4 Path-Style S3） | 原版 `shardveil proxy-client <channel>`（`--mode direct --no-encrypt`） | R2 落盘 + SQLite `ProxyExitDO` + `PUT .idex` 实时唤醒 + `GET .idex` 15 秒 Long-Poll + 自动清理旧 epoch（桶内恒定 `≤ 10` 对象） | **80–180 ms** | 10 万请求 / 天（待机约 5.7k/天） |
-| **伪装首页 / 探活** | `/` · `/_shardveil/healthz` · `/_shardveil/identity` | 浏览器访问 `/` 返回静态伪装页 | 未鉴权访问完全隐藏代理入口 | — | — |
+| **1B · Direct WS Exit（Cloudflare 线上推荐）** | `/ws`（HTTPS + WebSocket + Bearer Token） | `shardveil proxy-client --cf-worker wss://.../ws --worker-token ...` 或 `shardveil-desktop` | 无状态 Worker + `cloudflare:sockets` 1:1 TCP 隧道，支持 **0-RTT 首包早传**，零 Durable Object | **22–28 ms** | **Cloudflare Free Plan 线上直连**（10 万连接/天） |
+| **1A · R2 S3 + Long-Poll（纯 S3 协议）** | `/<S3_BUCKET>/...`（标准 AWS SigV4 Path-Style S3） | 原版 `shardveil proxy-client <channel>`（`--mode direct --no-encrypt`） | R2 落盘 + SQLite `ProxyExitDO` + `PUT .idex` 实时唤醒 + `GET .idex` 15 秒 Long-Poll + 自动清理旧 epoch（桶内恒定 `≤ 10` 对象） | **170 ms** | **Cloudflare Free Plan + R2 线上直连** |
+| **1C · SS-over-WS (`aes-256-gcm` + `v2ray-plugin`)** | `/ss`（标准 SIP002/SIP003 Shadowsocks AEAD over WebSocket） | `shardveil proxy-client --ss-ws ...`、`shardveil-desktop`、Shadowrocket / Stash / Clash / v2rayN | 标准 `EVP_BytesToKey` + `HKDF-SHA1` + `AES-256-GCM` 分块流式加密，错误密码静默丢弃 | **22 ms**（64 KiB SHA-256 通过） | **本地 `wrangler dev` / 自建运行时**（线上生产请改用自建 `shardveil ss-server`，见下方告警） |
+| **伪装首页 / 探活** | `/` · `/_shardveil/healthz` · `/_shardveil/identity` | 浏览器访问 `/` 返回静态伪装页 | 未鉴权访问完全隐藏代理入口 | — | 全环境 |
 
-> **安全边界说明**：Entry 1A/1B 的出口节点是 Cloudflare Worker，因此出口 TLS 由外层 HTTPS / 目标站 TLS 端到端保护；Entry 1A 在私有 R2 桶内部使用 `--mode direct --no-encrypt`（免除 Worker CPU 预算消耗），所有 S3 请求均受 **AWS4-HMAC-SHA256 SigV4** 强鉴权保护。
+> [!WARNING]
+> **Cloudflare 托管 Workers 平台策略实测提示（Entry 1C `SS-over-WS`）**：实测表明，将包含 Shadowsocks / `v2ray-plugin` 代码路径的脚本部署到 Cloudflare 官方托管 Workers 后，会触发 Cloudflare 自动反滥用扫描，导致 `*.workers.dev` 返回 `HTTP 500 (error code: 1101)`、自定义域名返回 `HTTP 522`（且在 isolate 执行前即被拦截）。
+> - 在 **Cloudflare Free Plan 线上部署**时，请使用 **Entry 1B（`/ws`）** 与 **Entry 1A（R2 S3）**。
+> - 如需在生产环境使用标准 **`ss://` + `v2ray-plugin`（Shadowrocket / Clash / v2rayN 免签扫码）**，请使用单二进制自建出口 `shardveil ss-server --listen 127.0.0.1:8443 --path /ss --ss-password "<PASS>" --block-private` 并前置 Caddy/Nginx TLS（无需 Cloudflare Workers）。
+
+> **安全边界说明**：Entry 1A/1B/1C 的出口节点位于 Worker 或自建出口主机，目标 HTTPS 站点仍由外层 TLS 端到端保护；Entry 1A 在私有 R2 桶内部使用 `--mode direct --no-encrypt`（免除 Worker CPU 预算消耗），所有 S3 请求均受 **AWS4-HMAC-SHA256 SigV4** 强鉴权保护。
 
 ---
 
@@ -70,6 +76,8 @@ S3_BUCKET=your-r2-bucket CUSTOM_DOMAIN=sv.yourdomain.com ./deploy.sh
 | `S3_ACCESS_KEY` | Secret | 自动生成 | Entry 1A S3 SigV4 Access Key |
 | `S3_SECRET_KEY` | Secret | 自动生成 | Entry 1A S3 SigV4 Secret Key |
 | `WORKER_TOKEN` | Secret | 自动生成 | Entry 1B `/ws` 与 `/_shardveil/identity` 的 Bearer Token |
+| `SS_PASSWORD` | Secret | 可选 / 自动生成 | Entry 1C `/ss` Shadowsocks AEAD (`aes-256-gcm`) 密码（仅在设置该 Secret 时启用 `/ss`） |
+| `SS_WS_PATH` | Var | `/ss` | Entry 1C WebSocket 路径 |
 | `WORKER_MASTER_SEED_B64` | Secret | 自动生成 | 32 字节 Base64 种子，用于派生 Worker 的 Ed25519/X25519 身份（Entry 1A） |
 | `CLIENT_PEER_IDENTITY` | Secret | 本机公钥 | 客户端 `shardveil fingerprint` 的 `shardveil-v1 ...` 公钥行（Entry 1A） |
 | `S3_BUCKET` | Var | `shardveil-r2` | Path-Style S3 路径前缀（与 R2 桶名对应） |

@@ -15,12 +15,24 @@ struct ShardVeilApp: App {
                     showIdentity: $showIdentity
                 )
             } detail: {
-                if let channel = store.selectedChannel {
-                    ConversationView(channel: channel)
-                } else {
+                switch store.selectedDestination {
+                case .proxyExit:
+                    ProxyExitView()
+                case .channel:
+                    if let channel = store.selectedChannel {
+                        ConversationView(channel: channel)
+                    } else {
+                        EmptyChannelPlaceholder(
+                            onAddChannel: { showAddChannel = true },
+                            onShowIdentity: { showIdentity = true },
+                            onOpenProxyExit: { store.selectedDestination = .proxyExit }
+                        )
+                    }
+                case nil:
                     EmptyChannelPlaceholder(
                         onAddChannel: { showAddChannel = true },
-                        onShowIdentity: { showIdentity = true }
+                        onShowIdentity: { showIdentity = true },
+                        onOpenProxyExit: { store.selectedDestination = .proxyExit }
                     )
                 }
             }
@@ -65,6 +77,7 @@ struct ShardVeilApp: App {
 private struct EmptyChannelPlaceholder: View {
     let onAddChannel: () -> Void
     let onShowIdentity: () -> Void
+    let onOpenProxyExit: () -> Void
 
     var body: some View {
         VStack(spacing: 18) {
@@ -72,23 +85,28 @@ private struct EmptyChannelPlaceholder: View {
                 .font(.system(size: 56))
                 .foregroundStyle(.tint)
 
-            Text("ShardVeil · 多云点对点隐蔽通信")
+            Text("ShardVeil · 多云隐蔽通信与代理出口")
                 .font(.title2.bold())
 
-            Text("默认使用 Cloudflare R2 / AWS S3 / 阿里云 OSS / 腾讯云 COS 等公共云桶作为零知识中继，无需自建服务器。内层 U5SV1 双重 AEAD + AONT + 8真4诱饵分片 + 五魔术头 .idex 原子指针，与 Rust CLI 100% 字节级互通。")
+            Text("默认使用 Cloudflare R2 / AWS S3 / 阿里云 OSS / 腾讯云 COS 作为零知识中继，同时支持 Serverless / SS-over-WS 代理出口与离线 ss:// 二维码导出，与 Rust CLI / Desktop 100% 互通。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
 
             HStack(spacing: 12) {
-                Button(action: onAddChannel) {
-                    Label("新建云中继通道", systemImage: "plus.circle.fill")
+                Button(action: onOpenProxyExit) {
+                    Label("Serverless 代理出口", systemImage: "network.badge.shield.half.filled")
                 }
                 .buttonStyle(.borderedProminent)
 
+                Button(action: onAddChannel) {
+                    Label("新建云中继通道", systemImage: "plus.circle")
+                }
+                .buttonStyle(.bordered)
+
                 Button(action: onShowIdentity) {
-                    Label("查看本机身份指纹", systemImage: "key.fill")
+                    Label("身份指纹", systemImage: "key.fill")
                 }
                 .buttonStyle(.bordered)
             }

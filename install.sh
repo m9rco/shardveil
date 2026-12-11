@@ -129,6 +129,16 @@ install_bin() {
   echo "Installed ${PREFIX}/bin/${BIN_NAME}"
 }
 
+install_bin_optional() {
+  BIN_NAME="$1"
+  if [ -f "${TMP_DIR}/${BIN_NAME}" ]; then
+    cp "${TMP_DIR}/${BIN_NAME}" "${PREFIX}/bin/${BIN_NAME}.new"
+    chmod 755 "${PREFIX}/bin/${BIN_NAME}.new"
+    mv "${PREFIX}/bin/${BIN_NAME}.new" "${PREFIX}/bin/${BIN_NAME}"
+    echo "Installed ${PREFIX}/bin/${BIN_NAME}"
+  fi
+}
+
 install_completions_for() {
   BIN_NAME="$1"
   BIN_PATH="${PREFIX}/bin/${BIN_NAME}"
@@ -170,6 +180,7 @@ install_completions_for() {
 case "$ROLE" in
   agent)
     install_bin shardveil
+    install_bin_optional shardveil-desktop
     [ "$INSTALL_COMPLETIONS" -eq 1 ] && install_completions_for shardveil
     ;;
   s3)
@@ -178,6 +189,7 @@ case "$ROLE" in
     ;;
   both)
     install_bin shardveil
+    install_bin_optional shardveil-desktop
     install_bin shardveil-s3
     if [ "$INSTALL_COMPLETIONS" -eq 1 ]; then
       install_completions_for shardveil

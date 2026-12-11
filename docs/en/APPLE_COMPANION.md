@@ -14,6 +14,8 @@ ShardVeil ships a **zero-FFI, pure Swift + Apple `CryptoKit`** native companion 
   - Verified in CI on every commit by `./scripts/test-apple-parity.sh` (live bidirectional Rust CLI ↔ Swift `ShardVeilKit` interop across `8+4`, `8+4+4` RS, DEFLATE, and `SV5MP` → `U5S2C` migration).
 - **Universal SwiftUI App (`apple/ShardVeilApp`)**:
   - Single codebase building **iOS 17+** (iPhone/iPad) and **macOS 14+** (Universal Apple Silicon + Intel), with Keychain seed persistence, `shardveil://channel?...` deep-link import, multi-cloud bucket management, mode switcher, encrypted messaging/file transfer, and live `.idex` inspector.
+  - **Built-in Serverless Proxy Exit (`ProxyExitView`)**: Configure `1C SS-over-WS` / `1B Worker WS` / `1A R2 S3` profiles, render native offline `CoreImage` (`CIQRCodeGenerator`) `ss://` QR codes (instant iPhone global proxy via Shadowrocket / Stash / Surge / Clash Mi with zero \$99 Apple Developer account required), copy Clash YAML / Sing-box JSON / desktop CLI commands, and run live `/_shardveil/healthz` + WebSocket handshake probes.
+  - **Optional System VPN Extension Skeleton (`apple/ShardVeilTunnelExtension/`)**: Ships a ready-to-enable `NEPacketTunnelProvider` backed by App Group `group.io.github.m9rco.shardveil`, kept outside default unsigned CI targets so unsigned IPA/macOS builds stay green.
 
 ---
 

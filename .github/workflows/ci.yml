@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   lint-and-e2e:
-    name: Lint, Clippy, Unit & 8-Stage Live E2E (Linux x86_64)
+    name: Lint, Clippy, Unit & 9-Stage Live E2E (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, S3 Compliance, CAS Race & 3-Cloud RS Failover tests
         run: cargo test --workspace --locked
-      - name: 8-Stage Live Multi-Process E2E (Completions + 5-Magic + 3-Cloud RS + Tunnel + Mixed Proxy)
+      - name: 9-Stage Live Multi-Process E2E (Completions + 5-Magic + 3-Cloud RS + Tunnel + S3 Proxy + Desktop SS-WS)
         run: ./scripts/test-e2e.sh
       - name: Shell & PowerShell script syntax check
         run: |
@@ -66,7 +66,7 @@ jobs:
         run: npm run docs:verify
 
   cf-worker-exit:
-    name: Cloudflare Workers Dual-Entry Exit (Typecheck + Live 1A/1B E2E)
+    name: Cloudflare Workers Triple-Entry Exit (Typecheck + Live 1A/1B/1C E2E)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,7 @@ jobs:
       - name: Typecheck Worker TypeScript
         working-directory: workers/shardveil-cf-exit
         run: npm run typecheck
-      - name: Live Dual-Entry 1A (R2 S3 + ProxyExitDO) & 1B (WebSocket) E2E
+      - name: Live Triple-Entry 1A (R2 S3) + 1B (Direct WS) + 1C (SS-over-WS) E2E
         working-directory: workers/shardveil-cf-exit
         run: npm run test:e2e
 
@@ -133,6 +133,8 @@ jobs:
       - name: Smoke test binaries & pre-generate shell completions
         run: |
           mkdir -p dist/completions
+          ./target/${{ matrix.gnu_target }}/release/shardveil-desktop --version
+          ./target/${{ matrix.musl_target }}/release/shardveil-desktop --version
           for bin in shardveil shardveil-s3; do
             ./target/${{ matrix.gnu_target }}/release/${bin} --version
             ./target/${{ matrix.musl_target }}/release/${bin} --version
@@ -149,6 +151,7 @@ jobs:
             rm -rf dist/pkg
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-desktop" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
             cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
@@ -160,6 +163,7 @@ jobs:
           HOME="$TMP_H" XDG_DATA_HOME="$TMP_H/.local/share" XDG_CONFIG_HOME="$TMP_H/.config" \
             ./install.sh --role both --local-archive "dist/${{ matrix.musl_archive }}" --prefix "$TMP_H/prefix"
           "$TMP_H/prefix/bin/shardveil" --version
+          "$TMP_H/prefix/bin/shardveil-desktop" --version
           "$TMP_H/prefix/bin/shardveil-s3" --version
           test -s "$TMP_H/.zfunc/_shardveil"
           test -s "$TMP_H/.zfunc/_shardveil-s3"
@@ -179,7 +183,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Run native macOS tests & 8-stage live E2E
+      - name: Run native macOS tests & 9-stage live E2E
         run: |
           cargo test --workspace --locked
           ./scripts/test-e2e.sh
@@ -190,6 +194,7 @@ jobs:
       - name: Smoke test binaries & pre-generate shell completions
         run: |
           mkdir -p dist/completions
+          ./target/aarch64-apple-darwin/release/shardveil-desktop --version
           for bin in shardveil shardveil-s3; do
             ./target/aarch64-apple-darwin/release/${bin} --version
             ./target/aarch64-apple-darwin/release/${bin} completions bash --out "dist/completions/${bin}.bash"
@@ -205,6 +210,7 @@ jobs:
             rm -rf dist/pkg
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
+            cp "target/${target}/release/shardveil-desktop" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
             cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
@@ -246,6 +252,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\completions | Out-Null
+          & .\target\x86_64-pc-windows-msvc\release\shardveil-desktop.exe --version
           foreach ($bin in @("shardveil", "shardveil-s3")) {
             $exe = ".\target\x86_64-pc-windows-msvc\release\$bin.exe"
             & $exe --version
@@ -265,6 +272,7 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist\pkg
             New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
             Copy-Item "target\$($t.Target)\release\shardveil.exe" dist\pkg\
+            Copy-Item "target\$($t.Target)\release\shardveil-desktop.exe" dist\pkg\
             Copy-Item "target\$($t.Target)\release\shardveil-s3.exe" dist\pkg\
             Copy-Item -Recurse dist\completions dist\pkg\completions
             Copy-Item install.ps1, README.md, LICENSE dist\pkg\
@@ -276,6 +284,7 @@ jobs:
           $testDir = Join-Path $env:RUNNER_TEMP "sv-win-inst"
           .\install.ps1 -Role both -LocalArchive "dist\shardveil-windows-x86_64.zip" -InstallDir $testDir
           & (Join-Path $testDir "shardveil.exe") --version
+          & (Join-Path $testDir "shardveil-desktop.exe") --version
           & (Join-Path $testDir "shardveil-s3.exe") --version
           if (-not (Test-Path (Join-Path $testDir "completions\_shardveil.ps1"))) { throw "missing shardveil completion" }
           if (-not (Test-Path (Join-Path $testDir "completions\_shardveil-s3.ps1"))) { throw "missing shardveil-s3 completion" }

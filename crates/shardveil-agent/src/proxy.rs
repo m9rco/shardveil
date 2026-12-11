@@ -726,6 +726,525 @@ async fn run_cf_worker_stream(
     streams.lock().await.remove(&stream_id);
 }
 
+/// Run the local mixed SOCKS5 + HTTP/HTTPS proxy listener over a standard Shadowsocks AEAD
+/// (`aes-256-gcm`) WebSocket exit (`wss://<host>/ss`, `v2ray-plugin` / SIP003 compatible).
+pub async fn run_proxy_client_ss_ws(
+    ss_ws_url: String,
+    password: String,
+    listen_addr: SocketAddr,
+    auth: Option<ProxyAuth>,
+) -> Result<()> {
+    let ws_url = crate::ss_ws::normalize_ss_ws_url(&ss_ws_url)?;
+    let pass = password.trim().to_string();
+    ensure!(
+        !pass.is_empty(),
+        "--ss-password (or SHARDVEIL_SS_PASSWORD) is required with --ss-ws"
+    );
+    let master_key = crate::ss_ws::evp_bytes_to_key(&pass);
+
+    let listener = TcpListener::bind(listen_addr)
+        .await
+        .with_context(|| format!("bind proxy-client on {listen_addr}"))?;
+    let bound = listener.local_addr().unwrap_or(listen_addr);
+
+    info!(
+        listen = %bound,
+        ss_ws = %ws_url,
+        auth_enabled = auth.is_some(),
+        "ShardVeil Shadowsocks-over-WS (Entry 1C, aes-256-gcm) listening"
+    );
+    println!("ShardVeil Shadowsocks-over-WS Proxy (Entry 1C, aes-256-gcm) listening on {bound}");
+    println!("  SS-WS Exit         : {ws_url}");
+    println!("  SOCKS5 (remote DNS): export ALL_PROXY=socks5h://{bound}");
+    println!("  HTTP / HTTPS Proxy : export HTTPS_PROXY=http://{bound} HTTP_PROXY=http://{bound}");
+
+    let (out_tx, out_rx) = mpsc::channel::<ProxyFrame>(512);
+    let streams: StreamMap = Arc::new(Mutex::new(HashMap::new()));
+    let pending_acks: AckMap = Arc::new(Mutex::new(HashMap::new()));
+    let next_id = Arc::new(AtomicU32::new(1));
+    let auth_arc = auth.map(Arc::new);
+
+    let dispatcher_task = tokio::spawn(run_ss_ws_dispatcher(
+        Arc::new(ws_url),
+        master_key,
+        out_rx,
+        Arc::clone(&streams),
+        Arc::clone(&pending_acks),
+    ));
+
+    loop {
+        tokio::select! {
+            accept_res = listener.accept() => {
+                let (socket, peer_addr) = accept_res?;
+                let stream_id = next_id.fetch_add(1, Ordering::Relaxed);
+                let out_tx_c = out_tx.clone();
+                let streams_c = Arc::clone(&streams);
+                let acks_c = Arc::clone(&pending_acks);
+                let auth_c = auth_arc.clone();
+
+                tokio::spawn(async move {
+                    if let Err(e) = handle_local_proxy_connection(
+                        stream_id,
+                        socket,
+                        peer_addr,
+                        out_tx_c,
+                        streams_c,
+                        acks_c,
+                        auth_c,
+                    )
+                    .await
+                    {
+                        debug!(stream_id, peer = %peer_addr, error = %e, "local SS-WS proxy stream closed");
+                    }
+                });
+            }
+            _ = tokio::signal::ctrl_c() => {
+                info!("Stopping SS-WS proxy-client...");
+                break;
+            }
+        }
+    }
+
+    dispatcher_task.abort();
+    Ok(())
+}
+
+async fn run_ss_ws_dispatcher(
+    ws_url: Arc<String>,
+    master_key: [u8; crate::ss_ws::SS_KEY_LEN],
+    mut out_rx: mpsc::Receiver<ProxyFrame>,
+    streams: StreamMap,
+    pending_acks: AckMap,
+) {
+    let mut ws_writers: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
+
+    while let Some(frame) = out_rx.recv().await {
+        match frame.op {
+            OP_PROXY_OPEN => {
+                let (host, port) = match decode_open_target(&frame.payload) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        if let Some(ack_tx) = pending_acks.lock().await.remove(&frame.stream_id) {
+                            let _ = ack_tx.send((STATUS_GENERAL_FAILURE, e.to_string()));
+                        }
+                        continue;
+                    }
+                };
+                let (ws_tx, ws_rx) = mpsc::channel::<Vec<u8>>(256);
+                ws_writers.insert(frame.stream_id, ws_tx);
+
+                let url_c = Arc::clone(&ws_url);
+                let streams_c = Arc::clone(&streams);
+                let acks_c = Arc::clone(&pending_acks);
+                let sid = frame.stream_id;
+
+                tokio::spawn(async move {
+                    run_ss_ws_stream(sid, url_c, master_key, host, port, ws_rx, streams_c, acks_c)
+                        .await;
+                });
+            }
+            OP_DATA => {
+                if let Some(tx) = ws_writers.get(&frame.stream_id).cloned()
+                    && tx.send(frame.payload).await.is_err()
+                {
+                    ws_writers.remove(&frame.stream_id);
+                }
+            }
+            OP_CLOSE => {
+                ws_writers.remove(&frame.stream_id);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ss_ws_stream(
+    stream_id: u32,
+    ws_url: Arc<String>,
+    master_key: [u8; crate::ss_ws::SS_KEY_LEN],
+    host: String,
+    port: u16,
+    mut ws_rx: mpsc::Receiver<Vec<u8>>,
+    streams: StreamMap,
+    pending_acks: AckMap,
+) {
+    let deliver_ack = |acks: &AckMap, status: u8, msg: String| {
+        let acks = Arc::clone(acks);
+        async move {
+            if let Some(tx) = acks.lock().await.remove(&stream_id) {
+                let _ = tx.send((status, msg));
+            }
+        }
+    };
+
+    let req = match ws_url.as_str().into_client_request() {
+        Ok(r) => r,
+        Err(e) => {
+            deliver_ack(
+                &pending_acks,
+                STATUS_GENERAL_FAILURE,
+                format!("invalid SS-WS request: {e}"),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+
+    let ws_stream = match tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    {
+        Ok(Ok((ws, _resp))) => ws,
+        Ok(Err(e)) => {
+            warn!(stream_id, target = %format!("{host}:{port}"), error = %e, "SS-WS connect failed");
+            deliver_ack(
+                &pending_acks,
+                STATUS_HOST_UNREACHABLE,
+                format!("SS-WS connect failed: {e}"),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+        Err(_) => {
+            deliver_ack(
+                &pending_acks,
+                STATUS_HOST_UNREACHABLE,
+                "SS-WS connect timeout".into(),
+            )
+            .await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+
+    let (mut ws_sink, mut ws_source) = ws_stream.split();
+    let mut encoder = crate::ss_ws::SsAeadEncoder::new(&master_key);
+    let mut decoder = crate::ss_ws::SsAeadDecoder::new(master_key);
+
+    // Send encrypted SOCKS5 target header immediately so the exit node starts dialing right away
+    let target_hdr = match crate::ss_ws::encode_socks5_address(&host, port) {
+        Ok(h) => h,
+        Err(e) => {
+            deliver_ack(&pending_acks, STATUS_GENERAL_FAILURE, e.to_string()).await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+    let first_wire = match encoder.encode(&target_hdr) {
+        Ok(w) => w,
+        Err(e) => {
+            deliver_ack(&pending_acks, STATUS_GENERAL_FAILURE, e.to_string()).await;
+            streams.lock().await.remove(&stream_id);
+            return;
+        }
+    };
+    if let Err(e) = ws_sink.send(WsMessage::Binary(first_wire.into())).await {
+        deliver_ack(
+            &pending_acks,
+            STATUS_HOST_UNREACHABLE,
+            format!("SS-WS header send failed: {e}"),
+        )
+        .await;
+        streams.lock().await.remove(&stream_id);
+        return;
+    }
+
+    // Standard Shadowsocks is optimistic (no server-side Open ACK)
+    deliver_ack(&pending_acks, STATUS_OK, String::new()).await;
+
+    loop {
+        tokio::select! {
+            maybe_out = ws_rx.recv() => {
+                match maybe_out {
+                    Some(data) => {
+                        if data.is_empty() {
+                            continue;
+                        }
+                        let Ok(wire) = encoder.encode(&data) else {
+                            break;
+                        };
+                        if ws_sink.send(WsMessage::Binary(wire.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        let _ = ws_sink.close().await;
+                        break;
+                    }
+                }
+            }
+            maybe_in = ws_source.next() => {
+                match maybe_in {
+                    Some(Ok(WsMessage::Binary(bytes))) => {
+                        let Ok(chunks) = decoder.feed(&bytes) else {
+                            warn!(stream_id, "SS-WS AEAD decode failed (wrong password or tampered frame)");
+                            break;
+                        };
+                        let tx = streams.lock().await.get(&stream_id).cloned();
+                        let Some(tx) = tx else {
+                            break;
+                        };
+                        for plain in chunks {
+                            if tx.send(plain).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(WsMessage::Ping(p))) => {
+                        if ws_sink.send(WsMessage::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    streams.lock().await.remove(&stream_id);
+}
+
+#[derive(Clone)]
+struct SsWsServerState {
+    master_key: [u8; crate::ss_ws::SS_KEY_LEN],
+    policy: Arc<ProxyServerPolicy>,
+    ws_path: String,
+}
+
+/// Run a self-hosted standard Shadowsocks AEAD (`aes-256-gcm`) over WebSocket (`v2ray-plugin` /
+/// SIP003) exit server.
+///
+/// Serves:
+/// - `GET /_shardveil/healthz` -> JSON health check compatible with `shardveil-desktop` and Apple app probes
+/// - `GET <ws_path>` (default `/ss`) -> WebSocket upgrade tunneling Shadowsocks AEAD streams
+///
+/// Deploy behind Caddy / Nginx TLS (or Cloudflare Tunnel / custom TLS terminator) for `wss://.../ss`.
+pub async fn run_ss_ws_server(
+    listen_addr: SocketAddr,
+    ws_path: String,
+    password: String,
+    policy: ProxyServerPolicy,
+) -> Result<()> {
+    use axum::extract::{State, ws::WebSocketUpgrade};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router, routing::get};
+
+    let pass = password.trim().to_string();
+    ensure!(
+        !pass.is_empty(),
+        "--ss-password (or SHARDVEIL_SS_PASSWORD) is required for ss-server"
+    );
+    let normalized_path = if ws_path.trim().is_empty() {
+        "/ss".to_string()
+    } else if ws_path.trim().starts_with('/') {
+        ws_path.trim().to_string()
+    } else {
+        format!("/{}", ws_path.trim())
+    };
+    let state = SsWsServerState {
+        master_key: crate::ss_ws::evp_bytes_to_key(&pass),
+        policy: Arc::new(policy),
+        ws_path: normalized_path.clone(),
+    };
+
+    let app = Router::new()
+        .route(
+            "/_shardveil/healthz",
+            get(|State(st): State<SsWsServerState>| async move {
+                Json(serde_json::json!({
+                    "ok": true,
+                    "service": "shardveil-ss-server",
+                    "entry_1c_ss_ws_enabled": true,
+                    "ss_path": st.ws_path,
+                    "cipher": crate::ss_ws::SS_CIPHER,
+                }))
+            }),
+        )
+        .route(
+            &normalized_path,
+            get(
+                |ws: WebSocketUpgrade, State(st): State<SsWsServerState>| async move {
+                    ws.on_upgrade(move |socket| handle_ss_ws_server_socket(socket, st))
+                        .into_response()
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind(listen_addr)
+        .await
+        .with_context(|| format!("bind ss-server on {listen_addr}"))?;
+    let bound = listener.local_addr().unwrap_or(listen_addr);
+
+    info!(
+        listen = %bound,
+        path = %normalized_path,
+        "ShardVeil self-hosted SS-over-WS (Entry 1C, aes-256-gcm) server listening"
+    );
+    println!("ShardVeil SS-over-WS Exit Server (Entry 1C, aes-256-gcm) listening on {bound}");
+    println!("  WebSocket Path     : ws://{bound}{normalized_path}");
+    println!("  Health Check       : http://{bound}/_shardveil/healthz");
+    println!(
+        "  Tip                : Put Caddy / Nginx TLS in front for wss://<your-domain>{normalized_path}"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("Stopping ss-server...");
+        })
+        .await?;
+    Ok(())
+}
+
+async fn handle_ss_ws_server_socket(socket: axum::extract::ws::WebSocket, state: SsWsServerState) {
+    use axum::extract::ws::Message as AxumWsMsg;
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut decoder = crate::ss_ws::SsAeadDecoder::new(state.master_key);
+    let mut encoder = crate::ss_ws::SsAeadEncoder::new(&state.master_key);
+    let mut head_plain: Vec<u8> = Vec::new();
+
+    // 1. Read & authenticate first Shadowsocks AEAD chunk(s) until SOCKS5 target header completes
+    let (host, port, consumed) = loop {
+        let Some(item) = ws_rx.next().await else {
+            return;
+        };
+        let bytes = match item {
+            Ok(AxumWsMsg::Binary(b)) => b,
+            Ok(AxumWsMsg::Ping(p)) => {
+                let _ = ws_tx.send(AxumWsMsg::Pong(p)).await;
+                continue;
+            }
+            Ok(AxumWsMsg::Close(_)) | Err(_) => return,
+            Ok(_) => continue,
+        };
+        let chunks = match decoder.feed(&bytes) {
+            Ok(c) => c,
+            Err(e) => {
+                debug!(error = %e, "ss-server AEAD auth failed; silently dropping connection");
+                return;
+            }
+        };
+        for c in chunks {
+            head_plain.extend_from_slice(&c);
+        }
+        match crate::ss_ws::decode_socks5_address(&head_plain) {
+            Ok(Some(parsed)) => break parsed,
+            Ok(None) => {
+                if head_plain.len() > 512 {
+                    return;
+                }
+            }
+            Err(e) => {
+                debug!(error = %e, "ss-server invalid SOCKS5 target header");
+                return;
+            }
+        }
+    };
+
+    // 2. Enforce ProxyServerPolicy (allowlist, denylist, SSRF block_private)
+    if let Err(reason) = state.policy.check_host_name(&host) {
+        warn!(host = %host, port, reason = %reason, "ss-server blocked target host");
+        return;
+    }
+    let resolved: Vec<SocketAddr> = match tokio::time::timeout(
+        state.policy.connect_timeout,
+        lookup_host((host.as_str(), port)),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => addrs.collect(),
+        _ => {
+            debug!(host = %host, port, "ss-server DNS lookup failed");
+            return;
+        }
+    };
+    let mut allowed_addrs = Vec::new();
+    for addr in resolved {
+        if state.policy.check_ip(addr.ip()).is_ok() {
+            allowed_addrs.push(addr);
+        }
+    }
+    if allowed_addrs.is_empty() {
+        warn!(host = %host, port, "ss-server blocked all resolved IPs by policy");
+        return;
+    }
+
+    let mut tcp_opt: Option<TcpStream> = None;
+    for addr in allowed_addrs {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(state.policy.connect_timeout, TcpStream::connect(addr)).await
+        {
+            let _ = stream.set_nodelay(true);
+            tcp_opt = Some(stream);
+            break;
+        }
+    }
+    let Some(mut tcp) = tcp_opt else {
+        debug!(host = %host, port, "ss-server TCP dial failed");
+        return;
+    };
+
+    // Forward any trailing plaintext piggybacked after the SOCKS5 address header
+    if consumed < head_plain.len() && tcp.write_all(&head_plain[consumed..]).await.is_err() {
+        return;
+    }
+
+    // 3. Bidirectional TCP <-> Shadowsocks AEAD WebSocket pump
+    let (mut tcp_r, mut tcp_w) = tcp.into_split();
+    let mut read_buf = vec![0u8; 16 * 1024];
+
+    loop {
+        tokio::select! {
+            n_res = tcp_r.read(&mut read_buf) => {
+                match n_res {
+                    Ok(0) | Err(_) => {
+                        let _ = ws_tx.send(AxumWsMsg::Close(None)).await;
+                        break;
+                    }
+                    Ok(n) => {
+                        let Ok(wire) = encoder.encode(&read_buf[..n]) else {
+                            break;
+                        };
+                        if ws_tx.send(AxumWsMsg::Binary(wire.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            ws_item = ws_rx.next() => {
+                match ws_item {
+                    Some(Ok(AxumWsMsg::Binary(b))) => {
+                        let Ok(chunks) = decoder.feed(&b) else {
+                            break;
+                        };
+                        for plain in chunks {
+                            if tcp_w.write_all(&plain).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Some(Ok(AxumWsMsg::Ping(p))) => {
+                        if ws_tx.send(AxumWsMsg::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMsg::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+}
+
 /// Run the remote covert traffic proxy exit server (`proxy-server`).
 /// Polls `rx_ch` (`<ns>/proxy-c2s`), dials requested targets with remote DNS, and replies on `tx_ch` (`<ns>/proxy-s2c`).
 pub async fn run_proxy_server(

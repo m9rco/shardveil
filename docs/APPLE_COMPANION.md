@@ -18,6 +18,8 @@ ShardVeil 提供**零 FFI、纯 Swift + Apple `CryptoKit`** 实现的原生 **iO
   - 单套代码同时构建 **iOS 17+**（iPhone / iPad）与 **macOS 14+**（Apple Silicon & Intel Universal），共享 `NavigationSplitView` 交互与 Keychain 身份密钥持久化。
   - 支持直接响应 `shardveil://channel?...` 深链，一键导入 Rust CLI 导出的云中继通道配置与 SHA-256 指纹 Pin。
   - 内置实时 `.idex` 原子指针检查器、运行模式一键切换（`ghost` / `balanced` / `resilient` / `turbo`）、加密文本与文件收发。
+  - **新增 Serverless 代理出口面板（`ProxyExitView`）**：支持 `1C SS-over-WS` / `1B Worker WS` / `1A R2 S3` 参数配置、原生 `CoreImage` (`CIQRCodeGenerator`) 离线 `ss://` 二维码生成（供 iPhone 免 \$99 开发者账号直接被 Shadowrocket / Stash / Surge / Clash Mi 扫码接管全局代理）、一键复制 Clash YAML / Sing-box JSON 与桌面 CLI 命令，以及实时 `/_shardveil/healthz` + WebSocket 握手连通性探测。
+  - **内置系统 VPN 扩展骨架（`apple/ShardVeilTunnelExtension/`）**：提供标准 `NEPacketTunnelProvider` 实现并通过 App Group `group.io.github.m9rco.shardveil` 共享配置；默认保持未启用以保证免签名 CI 构建绿灯，持有付费 Apple Developer 账号的团队可按目录内 README 在 Xcode 一键开启系统级 VPN。
 
 ---
 

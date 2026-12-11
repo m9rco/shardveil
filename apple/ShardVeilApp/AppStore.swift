@@ -168,11 +168,17 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     public var elapsedMs: Int?
 }
 
+public enum SidebarDestination: Hashable, Sendable {
+    case proxyExit
+    case channel(UUID)
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var identity: IdentityKeyPair
     @Published var channels: [SavedChannel] = []
-    @Published var selectedChannelId: UUID?
+    @Published var selectedDestination: SidebarDestination? = .proxyExit
+    @Published var proxyProfile: ServerlessProxyProfile = .default
     @Published var messagesByChannel: [UUID: [ChatMessage]] = [:]
     @Published var telemetryByChannel: [UUID: RateTelemetry] = [:]
     @Published var busyChannelIds: Set<UUID> = []
@@ -185,6 +191,7 @@ final class AppStore: ObservableObject {
 
     private let channelsURL: URL
     private let messagesURL: URL
+    private let proxyProfileURL: URL
 
     init() {
         self.identity = IdentityStore.loadOrCreate()
@@ -193,12 +200,24 @@ final class AppStore: ObservableObject {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.channelsURL = base.appendingPathComponent("channels.json")
         self.messagesURL = base.appendingPathComponent("messages.json")
+        self.proxyProfileURL = base.appendingPathComponent("proxy_profile.json")
         loadPersisted()
     }
 
     var selectedChannel: SavedChannel? {
-        guard let id = selectedChannelId else { return nil }
+        guard case .channel(let id) = selectedDestination else { return nil }
         return channels.first { $0.id == id }
+    }
+
+    func updateProxyProfile(_ profile: ServerlessProxyProfile) {
+        proxyProfile = profile
+        if let data = try? JSONEncoder().encode(profile) {
+            try? data.write(to: proxyProfileURL, options: .atomic)
+            // Mirror to optional App Group for NEPacketTunnelProvider when signed with a Team ID
+            if let sharedDefaults = UserDefaults(suiteName: "group.io.github.m9rco.shardveil") {
+                sharedDefaults.set(data, forKey: "serverless_proxy_profile")
+            }
+        }
     }
 
     func updateIdentity(_ newIdentity: IdentityKeyPair) {
@@ -209,7 +228,7 @@ final class AppStore: ObservableObject {
 
     func addChannel(_ channel: SavedChannel) {
         channels.append(channel)
-        selectedChannelId = channel.id
+        selectedDestination = .channel(channel.id)
         persist()
     }
 
@@ -225,8 +244,8 @@ final class AppStore: ObservableObject {
         channels.removeAll { $0.id == id }
         messagesByChannel.removeValue(forKey: id)
         liveClients.removeValue(forKey: id)
-        if selectedChannelId == id {
-            selectedChannelId = channels.first?.id
+        if selectedDestination == .channel(id) {
+            selectedDestination = channels.first.map { .channel($0.id) } ?? .proxyExit
         }
         persist()
     }
@@ -498,12 +517,19 @@ final class AppStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([SavedChannel].self, from: data)
         {
             channels = decoded
-            selectedChannelId = decoded.first?.id
+            if let first = decoded.first {
+                selectedDestination = .channel(first.id)
+            }
         }
         if let data = try? Data(contentsOf: messagesURL),
            let decoded = try? JSONDecoder().decode([UUID: [ChatMessage]].self, from: data)
         {
             messagesByChannel = decoded
+        }
+        if let data = try? Data(contentsOf: proxyProfileURL),
+           let decoded = try? JSONDecoder().decode(ServerlessProxyProfile.self, from: data)
+        {
+            proxyProfile = decoded
         }
     }
 

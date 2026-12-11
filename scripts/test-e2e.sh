@@ -4,11 +4,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Isolate local loopback E2E tests from any host proxy environment variables
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+
 echo "==> Building shardveil & shardveil-s3 binaries..."
 cargo build --bins
 
 S3_BIN="$ROOT_DIR/target/debug/shardveil-s3"
 AGENT_BIN="$ROOT_DIR/target/debug/shardveil"
+DESKTOP_BIN="$ROOT_DIR/target/debug/shardveil-desktop"
 
 TMP_DIR="$(mktemp -d /tmp/shardveil-e2e.XXXXXX)"
 PIDS=()
@@ -41,10 +45,10 @@ wait_s3() {
   return 1
 }
 
-echo "==> [1/8] Testing shell completion generation & default install.sh completion installation..."
+echo "==> [1/9] Testing shell completion generation & default install.sh completion installation..."
 PKG_DIR="$TMP_DIR/pkg"
 mkdir -p "$PKG_DIR/completions"
-cp "$AGENT_BIN" "$S3_BIN" "$PKG_DIR/"
+cp "$AGENT_BIN" "$DESKTOP_BIN" "$S3_BIN" "$PKG_DIR/"
 for bin in shardveil shardveil-s3; do
   "$PKG_DIR/$bin" completions bash --out "$PKG_DIR/completions/${bin}.bash"
   "$PKG_DIR/$bin" completions zsh --out "$PKG_DIR/completions/_${bin}"
@@ -64,6 +68,7 @@ mkdir -p "$INST_HOME"
 HOME="$INST_HOME" XDG_DATA_HOME="$INST_HOME/.local/share" XDG_CONFIG_HOME="$INST_HOME/.config" \
   ./install.sh --local-archive "$TMP_DIR/local-bundle.tar.gz" --prefix "$INST_PREFIX" >/dev/null
 test -x "$INST_PREFIX/bin/shardveil"
+test -x "$INST_PREFIX/bin/shardveil-desktop"
 test ! -e "$INST_PREFIX/bin/shardveil-s3"
 test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil"
 test -s "$INST_HOME/.zfunc/_shardveil"
@@ -88,7 +93,7 @@ S3_AK="AKIA_E2E_SHARDVEIL"
 S3_SK="SECRET_E2E_SHARDVEIL_KEY_2026"
 S3_BUCKET="telemetry-e2e"
 
-echo "==> [2/8] Starting primary shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
+echo "==> [2/9] Starting primary shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
 "$S3_BIN" \
   --listen "127.0.0.1:${S3_PORT}" \
   --data-dir "$TMP_DIR/s3-data" \
@@ -132,7 +137,7 @@ SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add ops \
   --mode balanced \
   --pacing balanced >/dev/null
 
-echo "==> [3/8] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
+echo "==> [3/9] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
 for magic in IDEX1 U5SV1 IDX5A SV5MP U5S2C; do
   RECEIPT="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops "hello-under-${magic}" --magic "$magic" --note "step-${magic}" --json)"
   echo "$RECEIPT" | grep -q "\"idex_magic\":\"${magic}\""
@@ -152,7 +157,7 @@ INSP="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" inspect ops)"
 echo "$INSP" | grep -q "5-Byte Magic    : U5S2C"
 echo "$INSP" | grep -q "8 real + 0 rs + 4 decoy = 12 (N-1), N=13"
 
-echo "==> [4/8] Testing default zero-sharding (direct 1+0+0), minimal sharding (lite 2+0+1), private plaintext (--no-encrypt) & file drop..."
+echo "==> [4/9] Testing default zero-sharding (direct 1+0+0), minimal sharding (lite 2+0+1), private plaintext (--no-encrypt) & file drop..."
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add fastpriv \
   --endpoint "$S3_ENDPOINT" --bucket "$S3_BUCKET" \
   --access-key "$S3_AK" --secret-key "$S3_SK" \
@@ -204,7 +209,7 @@ if [ "$ORIG_HASH" != "$RECV_HASH" ]; then
 fi
 echo "    [OK] Encrypted 24 KiB file round-trip checksum matched."
 
-echo "==> [5/8] Testing custom bijective codebook generation & channel..."
+echo "==> [5/9] Testing custom bijective codebook generation & channel..."
 CUSTOM_CB="$TMP_DIR/custom-cb.json"
 "$AGENT_BIN" codebook generate --name "e2e-custom-dict" --out "$CUSTOM_CB" >/dev/null
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add custom \
@@ -219,7 +224,7 @@ SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send custom "custom-dictionary-se
 SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv custom | grep -q "custom-dictionary-secret"
 echo "    [OK] Custom hybrid assembly codebook verified."
 
-echo "==> [6/8] Testing 3-Cloud Multi-Bucket Horizontal Routing + Reed-Solomon(8+4) Live Cloud Outage Failover..."
+echo "==> [6/9] Testing 3-Cloud Multi-Bucket Horizontal Routing + Reed-Solomon(8+4) Live Cloud Outage Failover..."
 C1_PORT=19051
 C2_PORT=19052
 C3_PORT=19053
@@ -262,7 +267,7 @@ echo "$MC_RECV" | grep -q '"body":"survives-entire-cloud-outage"'
 echo "$MC_RECV" | grep -q '"missing_or_corrupt":4'
 echo "    [OK] Primary S3 cloud killed completely; Bob failed over .idex mirror & healed 4 lost shards via Reed-Solomon!"
 
-echo "==> [7/8] Testing live E2E TCP-over-S3 covert tunnel..."
+echo "==> [7/9] Testing live E2E TCP-over-S3 covert tunnel..."
 ECHO_PORT=19088
 TUNNEL_PORT=19089
 
@@ -305,7 +310,7 @@ if [ "$TUNNEL_REPLY" != "ECHO:shardveil-tcp-over-s3-ok" ]; then
 fi
 echo "    [OK] Live TCP-over-S3 E2E tunnel verified: $TUNNEL_REPLY"
 
-echo "==> [8/8] Testing live Mixed SOCKS5 + HTTP/HTTPS CONNECT Covert Traffic Proxy over S3..."
+echo "==> [8/9] Testing live Mixed SOCKS5 + HTTP/HTTPS CONNECT Covert Traffic Proxy over S3..."
 WEB_PORT=19090
 PROXY_PORT=19091
 
@@ -355,4 +360,68 @@ BAD_CODE="$(curl --noproxy "" -s -o /dev/null -w '%{http_code}' --max-time 10 -x
 test "$BAD_CODE" = "407"
 echo "    [OK] Live Mixed Traffic Proxy verified: SOCKS5h + HTTP Proxy + HTTP CONNECT + Auth 407 guard!"
 
-echo "==> All 8 live ShardVeil E2E integration suites PASSED!"
+echo "==> [9/9] Testing Entry 1C Self-Hosted SS-over-WS Server + Cross-Platform Desktop Client (shardveil-desktop)..."
+SS_PORT=19092
+UI_PORT=19093
+DT_PROXY_PORT=19094
+DT_BAD_PORT=19095
+SS_PASS="e2e-ss-aead-2026"
+
+"$AGENT_BIN" ss-server \
+  --listen "127.0.0.1:${SS_PORT}" \
+  --path "/ss" \
+  --ss-password "$SS_PASS" >"$TMP_DIR/ss-srv.log" 2>&1 &
+PIDS+=($!)
+
+SHARDVEIL_HOME="$TMP_DIR/desktop-home" "$DESKTOP_BIN" \
+  --ui-listen "127.0.0.1:${UI_PORT}" \
+  --no-browser >"$TMP_DIR/desktop.log" 2>&1 &
+PIDS+=($!)
+
+for _ in $(seq 1 40); do
+  if curl --noproxy "*" -fsS "http://127.0.0.1:${SS_PORT}/_shardveil/healthz" >/dev/null 2>&1 \
+    && curl --noproxy "*" -fsS "http://127.0.0.1:${UI_PORT}/api/status" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.15
+done
+
+# Verify embedded SPA HTML & offline SVG QR + SIP003 ss:// export
+UI_HTML="$(curl --noproxy "*" -fsS "http://127.0.0.1:${UI_PORT}/")"
+grep -q "ShardVeil" <<<"$UI_HTML"
+EXP_JSON="$(curl --noproxy "*" -fsS -X POST -H "Content-Type: application/json" \
+  -d "{\"ss_ws_url\":\"wss://sv.example.com/ss\",\"ss_password\":\"${SS_PASS}\",\"tag\":\"ShardVeil-E2E\"}" \
+  "http://127.0.0.1:${UI_PORT}/api/ss-export")"
+grep -q '"ss_uri":"ss://' <<<"$EXP_JSON"
+grep -q 'v2ray-plugin' <<<"$EXP_JSON"
+grep -q '<svg' <<<"$EXP_JSON"
+
+# Connect Desktop client in Entry 1C mode -> local ss-server
+CONN_OK="$(curl --noproxy "*" -fsS -X POST -H "Content-Type: application/json" \
+  -d "{\"mode\":\"ss_ws\",\"ss_ws_url\":\"ws://127.0.0.1:${SS_PORT}/ss\",\"ss_password\":\"${SS_PASS}\",\"listen_addr\":\"127.0.0.1:${DT_PROXY_PORT}\"}" \
+  "http://127.0.0.1:${UI_PORT}/api/connect")"
+grep -q '"running":true' <<<"$CONN_OK"
+sleep 0.3
+
+SS_S5_OUT="$(curl --noproxy "" -fsS --max-time 10 --socks5-hostname "127.0.0.1:${DT_PROXY_PORT}" "http://127.0.0.1:${WEB_PORT}/via-ss-1c-socks5")"
+test "$SS_S5_OUT" = "PROXY_OK:/via-ss-1c-socks5"
+SS_HTTP_OUT="$(curl --noproxy "" -fsS --max-time 10 -x "http://127.0.0.1:${DT_PROXY_PORT}" "http://127.0.0.1:${WEB_PORT}/via-ss-1c-http")"
+test "$SS_HTTP_OUT" = "PROXY_OK:/via-ss-1c-http"
+
+# Wrong Shadowsocks password MUST fail AEAD authentication
+CONN_BAD="$(curl --noproxy "*" -fsS -X POST -H "Content-Type: application/json" \
+  -d "{\"mode\":\"ss_ws\",\"ss_ws_url\":\"ws://127.0.0.1:${SS_PORT}/ss\",\"ss_password\":\"wrong-pass\",\"listen_addr\":\"127.0.0.1:${DT_BAD_PORT}\"}" \
+  "http://127.0.0.1:${UI_PORT}/api/connect")"
+grep -q '"running":true' <<<"$CONN_BAD"
+sleep 0.3
+if curl --noproxy "" -fsS --max-time 4 --socks5-hostname "127.0.0.1:${DT_BAD_PORT}" "http://127.0.0.1:${WEB_PORT}/must-fail" >/dev/null 2>&1; then
+  echo "ERROR: wrong Shadowsocks password unexpectedly succeeded!" >&2
+  exit 1
+fi
+
+DISC_OK="$(curl --noproxy "*" -fsS -X POST -H "Content-Type: application/json" -d '{}' \
+  "http://127.0.0.1:${UI_PORT}/api/disconnect")"
+grep -q '"running":false' <<<"$DISC_OK"
+echo "    [OK] Entry 1C ss-server + shardveil-desktop SPA/QR/SOCKS5/HTTP + AEAD wrong-password guard verified!"
+
+echo "==> All 9 live ShardVeil E2E integration suites PASSED!"

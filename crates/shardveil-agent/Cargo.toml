@@ -11,8 +11,13 @@ description = "ShardVeil E2E encrypted messaging, file drop, and TCP-over-S3 tun
 name = "shardveil"
 path = "src/main.rs"
 
+[[bin]]
+name = "shardveil-desktop"
+path = "src/desktop_main.rs"
+
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
 base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
@@ -21,10 +26,17 @@ clap = { workspace = true }
 clap_complete.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+hkdf.workspace = true
 http.workspace = true
+md-5.workspace = true
+percent-encoding.workspace = true
+qrcode.workspace = true
 rand_core.workspace = true
+reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 shardveil-core = { path = "../shardveil-core" }
 subtle.workspace = true
 tokio.workspace = true
