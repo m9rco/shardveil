@@ -4,7 +4,7 @@ import { useData, withBase } from "vitepress";
 
 const { lang } = useData();
 const isEn = computed(() => lang.value.startsWith("en"));
-const mode = ref<"stealth" | "tricloud">("tricloud");
+const mode = ref<"stealth" | "tricloud">("stealth");
 </script>
 
 <template>
@@ -34,13 +34,12 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
         </div>
 
         <p v-if="!isEn" class="sv-hero-lead">
-          <strong>默认公有云点对点中继，免自建服务器</strong>——直接复用 Cloudflare R2、AWS S3、阿里云 OSS、腾讯云 COS、Backblaze B2
-          等云厂商桶横向分散 <strong>8 真 4 诱饵（+ 可选 RS 纠删）</strong>分片。同时提供<strong>单端口混合 SOCKS5 + HTTP/HTTPS 流量代理</strong>、SSH 隧道、四档安全/性能模式、动态 AIMD 速率护栏与原生 <strong>iOS / macOS 伴侣端</strong>；自建 <code>shardveil-s3</code> 仅作可选附加功能。
+          <strong>默认单云公有桶点对点中继，免自建服务器</strong>——仅需单个腾讯云 COS、Cloudflare R2、AWS S3、阿里云 OSS 或 Backblaze B2 桶即可开箱运行
+          <strong>8 真 4 诱饵</strong>加密通信、<strong>单端口混合 SOCKS5 + HTTP/HTTPS 流量代理</strong>与 SSH 隧道；并可选扩展<strong>多云横向分片 + RS 容灾</strong>、原生 <strong>iOS / macOS 伴侣端</strong>及自建 <code>shardveil-s3</code>。
         </p>
         <p v-else class="sv-hero-lead">
-          <strong>Public-cloud P2P relay by default — zero self-hosted server needed.</strong> Spread
-          <strong>8 real + 4 decoy (+ optional RS parity)</strong> shards horizontally across Cloudflare R2, AWS S3, Aliyun OSS, Tencent COS, and Backblaze B2. Includes a
-          <strong>unified SOCKS5 + HTTP/HTTPS covert traffic proxy</strong>, SSH tunnel, four security-vs-performance modes, dynamic AIMD cost guardrails, and native <strong>iOS / macOS companion apps</strong>.
+          <strong>Single public-cloud S3 bucket by default — zero self-hosted servers.</strong> Run
+          <strong>8 real + 4 decoy</strong> covert messaging, a <strong>unified SOCKS5 + HTTP/HTTPS traffic proxy</strong>, and SSH tunnels over Tencent COS, Cloudflare R2, AWS S3, Aliyun OSS, or Backblaze B2 — with optional <strong>multi-cloud RS failover</strong>, native <strong>iOS / macOS apps</strong>, and self-hosted <code>shardveil-s3</code>.
         </p>
 
         <div class="sv-cta-row">
@@ -62,21 +61,6 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
           <div style="display:flex;gap:0.4rem;">
             <button
               type="button"
-              @click="mode = 'tricloud'"
-              :style="{
-                padding: '0.18rem 0.5rem',
-                borderRadius: '6px',
-                border: mode === 'tricloud' ? '1px solid #34d399' : '1px solid #334155',
-                background: mode === 'tricloud' ? 'rgba(52,211,153,0.16)' : 'transparent',
-                color: '#e2e8f0',
-                cursor: 'pointer',
-                fontSize: '0.7rem',
-              }"
-            >
-              {{ isEn ? "Multi-Cloud Resilient 8+4+4" : "多云 Resilient 8+4+4" }}
-            </button>
-            <button
-              type="button"
               @click="mode = 'stealth'"
               :style="{
                 padding: '0.18rem 0.5rem',
@@ -88,7 +72,22 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
                 fontSize: '0.7rem',
               }"
             >
-              {{ isEn ? "Single-Bucket 8+4" : "单桶 Balanced 8+4" }}
+              {{ isEn ? "Single-Cloud Default 8+4" : "单云默认 8+4" }}
+            </button>
+            <button
+              type="button"
+              @click="mode = 'tricloud'"
+              :style="{
+                padding: '0.18rem 0.5rem',
+                borderRadius: '6px',
+                border: mode === 'tricloud' ? '1px solid #34d399' : '1px solid #334155',
+                background: mode === 'tricloud' ? 'rgba(52,211,153,0.16)' : 'transparent',
+                color: '#e2e8f0',
+                cursor: 'pointer',
+                fontSize: '0.7rem',
+              }"
+            >
+              {{ isEn ? "Multi-Cloud Ext 8+4+4" : "多云扩展 8+4+4" }}
             </button>
           </div>
         </div>
@@ -150,7 +149,7 @@ const mode = ref<"stealth" | "tricloud">("tricloud");
         <div v-else class="sv-cloud-row">
           <div class="sv-cloud-box">
             <div class="sv-cloud-label">
-              <span>S3 Bucket: edge-r2</span>
+              <span>Single-Cloud Bucket (COS / R2 / S3 / OSS)</span>
               <span>{{ isEn ? "N-1 = 12 equal shards + .idex" : "N-1 = 12 等长分片 + .idex" }}</span>
             </div>
             <div class="sv-shard-chips">

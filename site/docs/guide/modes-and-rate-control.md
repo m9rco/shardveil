@@ -85,3 +85,31 @@ ShardVeil 默认面向不同公有云对象存储，内置常见云厂商预设�
 | `cos` | **腾讯云 COS** | `ap-singapore` | Virtual-Host-Style | 自动合成 `https://cos.<region>.myqcloud.com` |
 | `b2` | **Backblaze B2** | `us-west-004` | Path-Style | 自动合成 `https://s3.<region>.backblazeb2.com`，低廉出口费 |
 | `custom` | **MinIO / 自建 `shardveil-s3`** | `us-east-1` | Path-Style | 需配合 `--endpoint`，可选私有化/内网部署 |
+
+---
+
+## 4. 真实公有云 Benchmark（单云 · 腾讯云 COS `ap-guangzhou`）
+
+以下为 `--release` 版本在**单个腾讯云 COS 桶（`ap-guangzhou`，虚拟主机风格 + AWS SigV4 + TLS Keep-Alive，不可压缩随机载荷）**的实测基准（复现工具：`crates/shardveil-core/examples/s3_bench.rs`）：
+
+### 四档模式对比（`1 KiB` 不可压缩随机载荷）
+
+| 模式 | 分片布局 | 单片大小 | Send P50 / Avg | Recv P50 / Avg | 单次总传输 |
+| --- | --- | --- | --- | --- | --- |
+| **`turbo`** | `8+0+4` | `288 B` | **489 ms** / 602 ms | **302 ms** / 304 ms | `3.4 KiB` |
+| **`balanced`** *(默认)* | `8+0+4` | `4,128 B` | **781 ms** / 775 ms | **607 ms** / 610 ms | `48.4 KiB` |
+| **`resilient`** | `8+4+4` | `4,128 B` | **911 ms** / 892 ms | **678 ms** / 688 ms | `64.5 KiB` |
+| **`ghost`** | `8+0+4` | `16,416 B` | **2,338 ms** / 2,334 ms | **1,882 ms** / 1,874 ms | `192.4 KiB` |
+
+### 吞吐扩展与微基准（单云 COS）
+
+| 模式 | 明文载荷 | Send Avg | Recv Avg | 有效上行 | 有效下行 | 线缆放大率 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `turbo` | `32 KiB` | `498 ms` | `317 ms` | `64.3 KiB/s` | `101.1 KiB/s` | `1.54x` |
+| `turbo` | `256 KiB` | `544 ms` | `344 ms` | `470.9 KiB/s` | `744.4 KiB/s` | `1.50x` |
+| `turbo` | `1 MiB` | `686 ms` | `421 ms` | **`1.46 MiB/s`** | **`2.37 MiB/s`** | **`1.50x`** |
+| `balanced` | `1 MiB` | `980 ms` | `673 ms` | **`1.02 MiB/s`** | **`1.49 MiB/s`** | **`1.50x`** |
+
+- **本地 CPU 流水线（Apple Silicon `--release`）**：`1 KiB` 仅耗时 `0.63 ms`（封装）/ `0.46 ms`（解包）；`1 MiB` 吞吐 **`58.7 MB/s`**（封装）/ **`73.0 MB/s`**（解包），开启 `RS(8+4)` 为 `48.5 / 67.7 MB/s`。
+- **空闲 `304 Not Modified` 轮询**：**P50 `73.5 ms` / P95 `84.2 ms`**，响应体 **`0 B`**。
+- **混合流量代理实测（COS `turbo`）**：`SOCKS5h` / `HTTP CONNECT` 首次建连 + HTTP 往返约 **`3.3–3.4 s`**。
