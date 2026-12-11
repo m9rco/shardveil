@@ -1,6 +1,7 @@
 # ShardVeil
 
 [![CI](https://github.com/m9rco/shardveil/actions/workflows/ci.yml/badge.svg)](https://github.com/m9rco/shardveil/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-06b6d4?logo=vitepress)](https://m9rco.github.io/shardveil/)
 ![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-333333?logo=apple)
 ![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20ARM64-333333?logo=linux)
@@ -30,8 +31,8 @@ Peer A (shardveil)                    Zero-Knowledge S3 Relay (shardveil-s3 / AW
   - **Layer 1（内层 AEAD）**：`AES-256-GCM` 加密内层帧（隐藏发件人 `Ed25519` 公钥、内层签名、时间戳、透明 DEFLATE 压缩与随机填充）。
   - **Layer 2（外层 AEAD）**：`ChaCha20-Poly1305` 对 Layer 1 密文与 `U5SV1` 76 字节头再做一次独立认证加密；纵使单一算法族受损，双层加密仍守住机密性与完整性。
 - **AONT 全有或全无变换（防中间人截获）**：
-  - 基于 `BLAKE3` XOF + 全量密文摘要掩码 $T = K_{\text{pkg}} \oplus \text{BLAKE3}(C)$，将整个 `U5SV1` 密文包转换为全有或全无包。
-  - 中间人或恶意 S3 节点哪怕截获 8 个真分片中的 7 个（87.5%），甚至仅丢失或篡改任意 1 比特，都无法恢复包密钥 $K_{\text{pkg}}$，**无法解出 `U5SV1` 头部或任何明文/密文比特**。
+  - 基于 `BLAKE3` XOF + 全量密文摘要掩码 `T = K_pkg XOR BLAKE3(C)`，将整个 `U5SV1` 密文包转换为全有或全无包。
+  - 中间人或恶意 S3 节点哪怕截获 8 个真分片中的 7 个（87.5%），甚至仅丢失或篡改任意 1 比特，都无法恢复包密钥 `K_pkg`，**无法解出 `U5SV1` 头部或任何明文/密文比特**。
 - **混合组装字典（Codebook）+ 条带交错 + 8 真 4 诱饵（固定 `N - 1` 分片）**：
   - **默认内置字典**：开箱即用，内置拟真 S3 对象路径前缀/文件名/MIME 扩展词典、8 种容器伪装头与 16 张经严格双射校验的 256 字节 S-Box 置换页；同时支持 `shardveil codebook generate` 生成和加载自定义 JSON 字典。
   - **条带交错（Stripe Interleaving）**：每轮以密钥驱动 Fisher-Yates 置换将 64B 条带交错打散写入 8 个真分片，阻断连续字节特征。
@@ -44,6 +45,9 @@ Peer A (shardveil)                    Zero-Knowledge S3 Relay (shardveil-s3 / AW
     - `IDX5A`：拟真遥测/分析索引伪装头（带 AAD 认证伪装前缀）
     - `SV5MP`：多指针滑动窗口环形索引（保留最近 8 个 epoch，高速隧道/流式不丢帧）
     - `U5S2C`：前向兼容可扩展 TLV 指针（老版本平滑跳过非关键未知 TLV，安全拒绝未知关键 TLV）
+- **Reed-Solomon GF(2⁸) 可选纠删码冗余 + 多云多桶横向分片路由**：
+  - 通过 `--rs-parity P` 为 8 个真分片生成 `P` 个等长 GF(2⁸) 校验片（如 `8 真 + 4 RS + 4 诱饵 = 16` 或固定 12 片 `6 真 + 2 RS + 4 诱饵`），兼顾超高丢包自愈与 AONT `< K` 零泄露下界。
+  - 通过 `shardveil channel add-bucket` 挂载多家云厂商 S3 桶（AWS S3 / Cloudflare R2 / MinIO / 自建 `shardveil-s3`），默认 `keyed-spread` 角色均衡密钥路由 + `.idex` 跨云镜像，实现**单云沦陷零泄露、整云宕机无损自愈**。
 - **可控并发延迟引擎（隐蔽 / 安全 / 性能三档预设）**：
   - 内置 `stealth`、`balanced`（默认）、`performance` 三档调度配置：通过有界并发信号量（2/4/6）、加密乱序派发、分片间抖动延迟、提交静默窗口与自适应退避轮询，消除突发并发指纹，同时保持可观吞吐。
 - **完整落地 S3 协议接口（服务端 `shardveil-s3` + 客户端 `S3Client`）**：
@@ -68,18 +72,18 @@ Peer A (shardveil)                    Zero-Knowledge S3 Relay (shardveil-s3 / AW
 | **Windows (x86_64 MSVC)** | `x86_64-pc-windows-msvc` | `shardveil-windows-x86_64.zip` |
 | **Windows (ARM64 MSVC)** | `aarch64-pc-windows-msvc` | `shardveil-windows-aarch64.zip` |
 
-**macOS / Linux 一键安装（自动识别架构与 glibc/musl，含 SHA-256 校验）**：
+**macOS / Linux 一键安装（自动识别架构与 glibc/musl，含 SHA-256 校验，默认写入 bash/zsh/fish 补全）**：
 
 ```sh
 curl -fsSL https://github.com/m9rco/shardveil/releases/latest/download/install.sh | sh
-# 仅安装客户端或仅安装 S3 服务端：--role agent / --role s3；强制静态包：--libc musl
+# 仅安装客户端或仅安装 S3 服务端：--role agent / --role s3；强制静态包：--libc musl；跳过补全：--no-completions
 ```
 
-**Windows（PowerShell，自动识别 x86_64 / ARM64，含 SHA-256 校验）**：
+**Windows（PowerShell，自动识别 x86_64 / ARM64，含 SHA-256 校验，默认写入 PowerShell 补全）**：
 
 ```powershell
 irm https://github.com/m9rco/shardveil/releases/latest/download/install.ps1 | iex
-# 或指定角色：.\install.ps1 -Role both|agent|s3
+# 离线或自定义参数：.\install.ps1 -Role both|agent|s3 [-NoCompletions]
 ```
 
 **从源码构建**：
@@ -183,10 +187,15 @@ shardveil codebook generate --name team-dict-2026 --out ./custom-codebook.json
 shardveil bench ops --size 4096 --rounds 5 --pacing balanced
 ```
 
-## 文档与协议规范
+## 文档站与协议规范
 
+- **在线文档站（GitHub Pages / VitePress + Teek）**：https://m9rco.github.io/shardveil/
+- 快速开始与一键安装：[docs/QUICKSTART.md](docs/QUICKSTART.md)
 - 系统架构与威胁模型：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 字节级协议与 S3 接口规范（U5SV1 / AONT / Codebook / 8+4 分片 / 五魔术头 `.idex` / SigV4）：[docs/PROTOCOL.md](docs/PROTOCOL.md)
+- 字节级协议与 S3 接口规范：[docs/PROTOCOL.md](docs/PROTOCOL.md)
+- Reed-Solomon 纠删码与多云横向分片路由：[docs/REED_SOLOMON_AND_MULTIBUCKET.md](docs/REED_SOLOMON_AND_MULTIBUCKET.md)
+- `shardveil-s3` 零知识中继服务端手册：[docs/S3_SERVER.md](docs/S3_SERVER.md)
+- CLI 命令参考与 Shell Completion：[docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)
 
 ## 开发与测试
 
@@ -208,8 +217,10 @@ cargo test --workspace
 - [x] 五魔术头原子指针 `.idex`（`U5SV1` / `IDEX1` / `IDX5A` / `SV5MP` / `U5S2C`）与平滑兼容、防回滚链及 S3 CAS 原子提交
 - [x] 完整 S3 协议服务端 `shardveil-s3`（SigV4、预签名、Multipart、Range、BatchDelete、Conditional CAS、TTL 清理）
 - [x] 可控并发延迟引擎（`stealth` / `balanced` / `performance`）与全双工 TCP-over-S3 隧道
-- [ ] Reed-Solomon 可选冗余模式（面向超高丢包/跨多云桶聚合传输）
-- [ ] 多桶横向分片路由（将 8 真 4 诱饵分散至不同云厂商 S3 桶）
+- [x] 一键安装脚本 + 默认内置 Bash/Zsh/Fish/PowerShell 自动补全（`shardveil` 与 `shardveil-s3`）
+- [x] Reed-Solomon GF(2⁸) 可选冗余模式（面向超高丢包与主动篡改自愈）
+- [x] 多桶横向分片路由（将真实/RS/诱饵分片均衡分散至多家云厂商 S3 桶 + `.idex` 跨云镜像容灾）
+- [x] VitePress + Teek 在线文档站（自动同步 `docs/` + GitHub Pages 自动发布）
 - [ ] iOS / macOS 原生伴侣端集成
 
 ## License

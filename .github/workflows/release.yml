@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create/update (e.g. v0.1.0)"
+        description: "Release tag to create/update (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -48,9 +48,15 @@ jobs:
           cargo build --release --locked --target ${{ matrix.gnu_target }} --bins
           env "${{ matrix.musl_cc_env }}=musl-gcc" \
             cargo build --release --locked --target ${{ matrix.musl_target }} --bins
-      - name: Package Linux tarballs
+      - name: Generate shell completions & package Linux tarballs
         run: |
-          mkdir -p dist
+          mkdir -p dist/completions
+          for bin in shardveil shardveil-s3; do
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions bash --out "dist/completions/${bin}.bash"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions zsh --out "dist/completions/_${bin}"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions fish --out "dist/completions/${bin}.fish"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions powershell --out "dist/completions/_${bin}.ps1"
+          done
           for pair in "${{ matrix.gnu_target }}:${{ matrix.gnu_archive }}" "${{ matrix.musl_target }}:${{ matrix.musl_archive }}"; do
             target="${pair%%:*}"
             archive="${pair##*:}"
@@ -58,6 +64,7 @@ jobs:
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
             tar -czf "dist/${archive}" -C dist/pkg .
           done
@@ -80,9 +87,15 @@ jobs:
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --bins
           cargo build --release --locked --target x86_64-apple-darwin --bins
-      - name: Package macOS tarballs
+      - name: Generate shell completions & package macOS tarballs
         run: |
-          mkdir -p dist
+          mkdir -p dist/completions
+          for bin in shardveil shardveil-s3; do
+            ./target/aarch64-apple-darwin/release/${bin} completions bash --out "dist/completions/${bin}.bash"
+            ./target/aarch64-apple-darwin/release/${bin} completions zsh --out "dist/completions/_${bin}"
+            ./target/aarch64-apple-darwin/release/${bin} completions fish --out "dist/completions/${bin}.fish"
+            ./target/aarch64-apple-darwin/release/${bin} completions powershell --out "dist/completions/_${bin}.ps1"
+          done
           for pair in "aarch64-apple-darwin:shardveil-macos-aarch64.tar.gz" "x86_64-apple-darwin:shardveil-macos-x86_64.tar.gz"; do
             target="${pair%%:*}"
             archive="${pair##*:}"
@@ -90,6 +103,7 @@ jobs:
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
             tar -czf "dist/${archive}" -C dist/pkg .
           done
@@ -112,10 +126,17 @@ jobs:
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc --bins
           cargo build --release --locked --target aarch64-pc-windows-msvc --bins
-      - name: Package Windows zips
+      - name: Generate shell completions & package Windows zips
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          New-Item -ItemType Directory -Force -Path dist\completions | Out-Null
+          foreach ($bin in @("shardveil", "shardveil-s3")) {
+            $exe = ".\target\x86_64-pc-windows-msvc\release\$bin.exe"
+            & $exe completions bash --out "dist\completions\$bin.bash"
+            & $exe completions zsh --out "dist\completions\_$bin"
+            & $exe completions fish --out "dist\completions\$bin.fish"
+            & $exe completions powershell --out "dist\completions\_$bin.ps1"
+          }
           $targets = @(
             @{ Target = "x86_64-pc-windows-msvc";  Archive = "shardveil-windows-x86_64.zip" },
             @{ Target = "aarch64-pc-windows-msvc"; Archive = "shardveil-windows-aarch64.zip" }
@@ -125,6 +146,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
             Copy-Item "target\$($t.Target)\release\shardveil.exe" dist\pkg\
             Copy-Item "target\$($t.Target)\release\shardveil-s3.exe" dist\pkg\
+            Copy-Item -Recurse dist\completions dist\pkg\completions
             Copy-Item install.ps1, README.md, LICENSE dist\pkg\
             Compress-Archive -Path dist\pkg\* -DestinationPath "dist\$($t.Archive)" -Force
           }

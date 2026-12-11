@@ -18,6 +18,7 @@ blake3.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 hex.workspace = true
 rand_core.workspace = true
 serde.workspace = true

@@ -25,6 +25,7 @@ percent-encoding.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
 rand_core.workspace = true
+reed-solomon-erasure.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 serde.workspace = true

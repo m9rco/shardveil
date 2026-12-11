@@ -4,17 +4,20 @@ mod config;
 mod tunnel;
 
 use crate::config::{
-    ChannelProfile, list_channels, load_channel, load_cursor, load_identity,
+    ChannelProfile, ExtraBucketProfile, list_channels, load_channel, load_cursor, load_identity,
     load_or_create_identity, open_channel_from_profile, save_channel, save_cursor,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
 use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{ChannelPairingUri, PublicIdentity};
 use shardveil_core::idex::{EXT_TAG_MIGRATION_NOTE, IdexExtensionTlv, IdexMagic};
 use shardveil_core::pacing::{PacingConfig, PacingProfile};
+use shardveil_core::routing::RoutingPolicy;
 use shardveil_core::u5sv1::MessageKind;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -169,6 +172,15 @@ enum Commands {
         #[arg(long)]
         tunnel_target: Option<String>,
     },
+
+    /// Generate shell completion scripts for `shardveil` (bash, zsh, fish, powershell, elvish).
+    Completions {
+        /// Target shell.
+        shell: Shell,
+        /// Optional output file path (defaults to stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -212,7 +224,10 @@ struct ChannelAddArgs {
     /// Number of real shards (default: 8).
     #[arg(long, default_value_t = 8)]
     real_shards: u16,
-    /// Number of decoy shards (default: 4; total S3 shards = N-1 = 12).
+    /// Optional Reed-Solomon GF(2^8) parity shards (0 = disabled; e.g. 4 for multi-cloud outage tolerance).
+    #[arg(long, default_value_t = 0)]
+    rs_parity: u16,
+    /// Number of decoy shards (default: 4; total S3 shards = real + rs_parity + decoy = N-1).
     #[arg(long, default_value_t = 4)]
     decoy_shards: u16,
     /// Stripe width in bytes for stripe interleaving (default: 64).
@@ -227,6 +242,9 @@ struct ChannelAddArgs {
     /// Pacing profile (stealth, balanced, performance).
     #[arg(long, default_value = "balanced")]
     pacing: String,
+    /// Multi-bucket horizontal shard routing policy (keyed-spread, round-robin, weighted).
+    #[arg(long, default_value = "keyed-spread")]
+    routing: String,
     /// Automatically prune expired shard epochs outside the `.idex` ring window.
     #[arg(long, default_value_t = false)]
     prune_old_epochs: bool,
@@ -235,10 +253,51 @@ struct ChannelAddArgs {
     create_bucket: bool,
 }
 
+#[derive(Debug, clap::Args)]
+struct AddBucketArgs {
+    /// Existing channel profile name.
+    channel: String,
+    /// Unique label for this cloud bucket (e.g. `cf-r2`, `minio-eu`, `oss-hk`).
+    #[arg(long)]
+    label: String,
+    #[arg(long)]
+    endpoint: String,
+    #[arg(long)]
+    bucket: String,
+    #[arg(long, default_value = "us-east-1")]
+    region: String,
+    #[arg(long)]
+    access_key: String,
+    #[arg(long)]
+    secret_key: String,
+    #[arg(long, default_value_t = false)]
+    virtual_host_style: bool,
+    /// Relative routing weight (used by `weighted` routing policy).
+    #[arg(long, default_value_t = 1)]
+    weight: u32,
+    /// Disable `.idex` atomic pointer mirroring on this secondary bucket.
+    #[arg(long, default_value_t = false)]
+    no_mirror_idex: bool,
+    /// Ensure this secondary bucket exists on S3 immediately (`CreateBucket`).
+    #[arg(long, default_value_t = false)]
+    create_bucket: bool,
+}
+
 #[derive(Debug, Subcommand)]
 enum ChannelAction {
     /// Add or update a paired S3 channel (via explicit flags or `--uri shardveil://channel?...`).
     Add(Box<ChannelAddArgs>),
+
+    /// Attach an additional cloud S3 bucket to an existing channel for multi-bucket horizontal shard routing.
+    AddBucket(Box<AddBucketArgs>),
+
+    /// Remove a secondary cloud S3 bucket from a channel by label.
+    RemoveBucket {
+        /// Existing channel profile name.
+        channel: String,
+        /// Secondary bucket label to remove.
+        label: String,
+    },
 
     /// Export a `shardveil://channel?...` pairing URI advertising YOUR local public identity & pin.
     Uri {
@@ -365,7 +424,10 @@ async fn main() -> Result<()> {
                         "idex_etag": receipt.idex_etag,
                         "total_shards_sent": receipt.total_shards_sent,
                         "real_shards": receipt.real_shards,
+                        "rs_parity_shards": receipt.rs_parity_shards,
                         "decoy_shards": receipt.decoy_shards,
+                        "buckets_used": receipt.buckets_used,
+                        "idex_mirrors_written": receipt.idex_mirrors_written,
                         "per_shard_bytes": receipt.per_shard_bytes,
                         "elapsed_ms": receipt.elapsed_ms,
                         "cas_retries": receipt.cas_retries,
@@ -373,13 +435,16 @@ async fn main() -> Result<()> {
                 );
             } else {
                 println!(
-                    "Sent epoch={} magic={} shards={} ({} real + {} decoy, {} B/shard) etag={} in {} ms",
+                    "Sent epoch={} magic={} shards={} ({} real + {} rs + {} decoy, {} B/shard) buckets={} idex_mirrors={} etag={} in {} ms",
                     receipt.epoch,
                     receipt.idex_magic.as_str(),
                     receipt.total_shards_sent,
                     receipt.real_shards,
+                    receipt.rs_parity_shards,
                     receipt.decoy_shards,
                     receipt.per_shard_bytes,
+                    receipt.buckets_used,
+                    receipt.idex_mirrors_written,
                     receipt.idex_etag,
                     receipt.elapsed_ms
                 );
@@ -481,7 +546,10 @@ async fn main() -> Result<()> {
                 ),
                 Some(insp) => {
                     let c = &insp.document.current;
-                    println!("S3 Key          : {}", insp.s3_key);
+                    println!(
+                        "S3 Key          : {} (via {})",
+                        insp.s3_key, insp.bucket_name
+                    );
                     println!("ETag            : {}", insp.etag);
                     println!("Raw .idex Size  : {} bytes", insp.raw_bytes_len);
                     println!("5-Byte Magic    : {}", insp.magic.as_str());
@@ -490,12 +558,18 @@ async fn main() -> Result<()> {
                         c.epoch, insp.document.generation
                     );
                     println!(
-                        "Shard Geometry  : {} real + {} decoy = {} (N-1), N={}, stripe={}B",
+                        "Shard Geometry  : {} real + {} rs + {} decoy = {} (N-1), N={}, stripe={}B",
                         c.geometry.real_shards,
+                        c.geometry.rs_parity_shards,
                         c.geometry.decoy_shards,
                         c.geometry.shard_count(),
                         c.geometry.total_objects_n(),
                         c.geometry.stripe_size
+                    );
+                    println!(
+                        "Bucket Routing  : {} buckets ({:?})",
+                        ch.router().bucket_count(),
+                        ch.router().policy()
                     );
                     println!("AONT Length     : {} bytes", c.aont_len);
                     println!("Codebook ID     : {}", hex::encode(c.codebook_id));
@@ -662,6 +736,24 @@ async fn main() -> Result<()> {
         } => {
             install_native_service(&channel, tunnel_target.as_deref())?;
         }
+
+        Commands::Completions { shell, out } => {
+            let mut cmd = Cli::command();
+            let mut buf = Vec::new();
+            generate(shell, &mut cmd, "shardveil", &mut buf);
+            match out {
+                Some(path) => {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&path, &buf)?;
+                }
+                None => {
+                    let mut stdout = std::io::stdout().lock();
+                    stdout.write_all(&buf)?;
+                }
+            }
+        }
     }
 
     Ok(())
@@ -686,11 +778,13 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 psk,
                 codebook,
                 real_shards,
+                rs_parity,
                 decoy_shards,
                 stripe_size,
                 min_shard_quantum,
                 magic,
                 pacing,
+                routing,
                 prune_old_epochs,
                 create_bucket,
             } = *args;
@@ -731,6 +825,7 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
 
             let idex_magic = magic.as_deref().map(IdexMagic::parse_name).transpose()?;
             let pacing_profile = PacingProfile::parse(&pacing)?;
+            let routing_policy = RoutingPolicy::parse(&routing)?;
 
             let profile = ChannelProfile {
                 name: name.clone(),
@@ -747,11 +842,14 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
                 psk_b64,
                 codebook_path: codebook,
                 real_shards,
+                rs_parity_shards: rs_parity,
                 decoy_shards,
                 stripe_size,
                 min_shard_quantum,
                 idex_magic,
                 pacing: pacing_profile,
+                routing_policy,
+                extra_buckets: Vec::new(),
                 prune_old_epochs,
             };
 
@@ -759,15 +857,68 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             let kp = load_identity()?;
             let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
             if create_bucket {
-                ch.s3().ensure_bucket().await?;
+                ch.router().ensure_all_buckets().await?;
             }
             save_channel(profile)?;
             println!(
-                "Saved channel '{name}' (peer pin={peer_pin}, shards={} real + {} decoy = N-1={})",
+                "Saved channel '{name}' (peer pin={peer_pin}, shards={} real + {} rs + {} decoy = N-1={})",
                 real_shards,
+                rs_parity,
                 decoy_shards,
-                real_shards + decoy_shards
+                real_shards + rs_parity + decoy_shards
             );
+        }
+
+        ChannelAction::AddBucket(args) => {
+            let AddBucketArgs {
+                channel,
+                label,
+                endpoint,
+                bucket,
+                region,
+                access_key,
+                secret_key,
+                virtual_host_style,
+                weight,
+                no_mirror_idex,
+                create_bucket,
+            } = *args;
+            let mut profile = load_channel(&channel)?;
+            profile.extra_buckets.retain(|b| b.label != label);
+            profile.extra_buckets.push(ExtraBucketProfile {
+                label: label.clone(),
+                endpoint,
+                bucket: bucket.clone(),
+                region,
+                access_key,
+                secret_key,
+                force_path_style: !virtual_host_style,
+                weight: weight.max(1),
+                mirror_idex: !no_mirror_idex,
+            });
+            let kp = load_identity()?;
+            let ch = open_channel_from_profile(&profile, kp, None, None, None)?;
+            if create_bucket {
+                ch.router().ensure_all_buckets().await?;
+            }
+            let total_buckets = 1 + profile.extra_buckets.len();
+            save_channel(profile)?;
+            println!(
+                "Attached bucket '{label}' ({bucket}) to channel '{channel}' (total buckets={total_buckets}, mirror_idex={})",
+                !no_mirror_idex
+            );
+        }
+
+        ChannelAction::RemoveBucket { channel, label } => {
+            let mut profile = load_channel(&channel)?;
+            let before = profile.extra_buckets.len();
+            profile.extra_buckets.retain(|b| b.label != label);
+            ensure!(
+                profile.extra_buckets.len() < before,
+                "bucket label '{label}' not found on channel '{channel}'"
+            );
+            save_channel(profile)?;
+            println!("Removed bucket '{label}' from channel '{channel}'");
         }
 
         ChannelAction::Uri { name } => {
@@ -792,17 +943,15 @@ async fn handle_channel_cmd(action: ChannelAction) -> Result<()> {
             } else {
                 for ch in channels {
                     println!(
-                        "{:<16} bucket={:<18} ns={:<14} shards={}+{} pacing={:?} pin={}",
+                        "{:<14} bucket={:<16} buckets={} shards={}+{}+{} pacing={:?} routing={:?} pin={}",
                         ch.name,
                         ch.bucket,
-                        if ch.namespace.is_empty() {
-                            "/"
-                        } else {
-                            &ch.namespace
-                        },
+                        1 + ch.extra_buckets.len(),
                         ch.real_shards,
+                        ch.rs_parity_shards,
                         ch.decoy_shards,
                         ch.pacing,
+                        ch.routing_policy,
                         ch.peer_pin
                     );
                 }
@@ -852,15 +1001,18 @@ fn emit_received_envelope(
                         "saved_path": saved_path,
                         "shards_fetched": env.shards_fetched,
                         "decoys_verified": env.decoys_verified,
+                        "rs_reconstructed": env.rs_reconstructed,
+                        "missing_or_corrupt": env.missing_or_corrupt,
                     })
                 );
             } else {
                 println!(
-                    "[epoch={} magic={} shards={} decoys_verified={}] FILE {} ({} bytes){}",
+                    "[epoch={} magic={} shards={} decoys_verified={} rs_reconstructed={}] FILE {} ({} bytes){}",
                     env.epoch,
                     env.magic.as_str(),
                     env.shards_fetched,
                     env.decoys_verified,
+                    env.rs_reconstructed,
                     safe_name,
                     raw.len(),
                     saved_path
@@ -882,16 +1034,19 @@ fn emit_received_envelope(
                         "timestamp_ms": env.message.timestamp_ms,
                         "shards_fetched": env.shards_fetched,
                         "decoys_verified": env.decoys_verified,
+                        "rs_reconstructed": env.rs_reconstructed,
+                        "missing_or_corrupt": env.missing_or_corrupt,
                         "body": text,
                     })
                 );
             } else {
                 println!(
-                    "[epoch={} magic={} shards={} decoys_verified={}] {}",
+                    "[epoch={} magic={} shards={} decoys_verified={} rs_reconstructed={}] {}",
                     env.epoch,
                     env.magic.as_str(),
                     env.shards_fetched,
                     env.decoys_verified,
+                    env.rs_reconstructed,
                     text
                 );
             }

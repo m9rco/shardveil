@@ -13,6 +13,7 @@ axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 hex.workspace = true
 http.workspace = true
 httpdate.workspace = true

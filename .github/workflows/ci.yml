@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   lint-and-e2e:
-    name: Lint, Clippy, Unit & Live E2E (Linux x86_64)
+    name: Lint, Clippy, Unit & 7-Stage Live E2E (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,9 +27,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Unit & S3 protocol integration tests
+      - name: Unit, S3 Compliance, CAS Race & 3-Cloud RS Failover tests
         run: cargo test --workspace --locked
-      - name: Live multi-process E2E test (S3 + 5-magic .idex + 8+4 shards + TCP tunnel)
+      - name: 7-Stage Live Multi-Process E2E (Completions + 5-Magic + 3-Cloud RS Outage + TCP Tunnel)
         run: ./scripts/test-e2e.sh
       - name: Shell & PowerShell script syntax check
         run: |
@@ -44,6 +44,23 @@ jobs:
               exit 1
             }
           '
+
+  docs-site:
+    name: Docs Site (VitePress + Teek Sync & Build Verify)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+      - name: Sync docs & verify static build
+        working-directory: site
+        run: npm run docs:verify
 
   build-linux:
     name: Build Linux (${{ matrix.label }})
@@ -86,15 +103,19 @@ jobs:
           cargo build --release --locked --target ${{ matrix.gnu_target }} --bins
           env "${{ matrix.musl_cc_env }}=musl-gcc" \
             cargo build --release --locked --target ${{ matrix.musl_target }} --bins
-      - name: Smoke test both binaries
+      - name: Smoke test binaries & pre-generate shell completions
         run: |
-          ./target/${{ matrix.gnu_target }}/release/shardveil --version
-          ./target/${{ matrix.gnu_target }}/release/shardveil-s3 --version
-          ./target/${{ matrix.musl_target }}/release/shardveil --version
-          ./target/${{ matrix.musl_target }}/release/shardveil-s3 --version
-      - name: Package Linux tarballs
+          mkdir -p dist/completions
+          for bin in shardveil shardveil-s3; do
+            ./target/${{ matrix.gnu_target }}/release/${bin} --version
+            ./target/${{ matrix.musl_target }}/release/${bin} --version
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions bash --out "dist/completions/${bin}.bash"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions zsh --out "dist/completions/_${bin}"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions fish --out "dist/completions/${bin}.fish"
+            ./target/${{ matrix.gnu_target }}/release/${bin} completions powershell --out "dist/completions/_${bin}.ps1"
+          done
+      - name: Package Linux tarballs (with bundled completions)
         run: |
-          mkdir -p dist
           for pair in "${{ matrix.gnu_target }}:${{ matrix.gnu_archive }}" "${{ matrix.musl_target }}:${{ matrix.musl_archive }}"; do
             target="${pair%%:*}"
             archive="${pair##*:}"
@@ -102,9 +123,19 @@ jobs:
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
             tar -czf "dist/${archive}" -C dist/pkg .
           done
+      - name: Verify install.sh end-to-end with packaged archive & completions
+        run: |
+          TMP_H="$(mktemp -d)"
+          HOME="$TMP_H" XDG_DATA_HOME="$TMP_H/.local/share" XDG_CONFIG_HOME="$TMP_H/.config" \
+            ./install.sh --local-archive "dist/${{ matrix.musl_archive }}" --prefix "$TMP_H/prefix"
+          "$TMP_H/prefix/bin/shardveil" --version
+          "$TMP_H/prefix/bin/shardveil-s3" --version
+          test -s "$TMP_H/.zfunc/_shardveil"
+          test -s "$TMP_H/.zfunc/_shardveil-s3"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.gnu_target }}
@@ -121,7 +152,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Run native macOS tests & live E2E
+      - name: Run native macOS tests & 7-stage live E2E
         run: |
           cargo test --workspace --locked
           ./scripts/test-e2e.sh
@@ -129,13 +160,18 @@ jobs:
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --bins
           cargo build --release --locked --target x86_64-apple-darwin --bins
-      - name: Smoke test macOS ARM64 binaries
+      - name: Smoke test binaries & pre-generate shell completions
         run: |
-          ./target/aarch64-apple-darwin/release/shardveil --version
-          ./target/aarch64-apple-darwin/release/shardveil-s3 --version
-      - name: Package macOS tarballs
+          mkdir -p dist/completions
+          for bin in shardveil shardveil-s3; do
+            ./target/aarch64-apple-darwin/release/${bin} --version
+            ./target/aarch64-apple-darwin/release/${bin} completions bash --out "dist/completions/${bin}.bash"
+            ./target/aarch64-apple-darwin/release/${bin} completions zsh --out "dist/completions/_${bin}"
+            ./target/aarch64-apple-darwin/release/${bin} completions fish --out "dist/completions/${bin}.fish"
+            ./target/aarch64-apple-darwin/release/${bin} completions powershell --out "dist/completions/_${bin}.ps1"
+          done
+      - name: Package macOS tarballs (with bundled completions)
         run: |
-          mkdir -p dist
           for pair in "aarch64-apple-darwin:shardveil-macos-aarch64.tar.gz" "x86_64-apple-darwin:shardveil-macos-x86_64.tar.gz"; do
             target="${pair%%:*}"
             archive="${pair##*:}"
@@ -143,6 +179,7 @@ jobs:
             mkdir -p dist/pkg
             cp "target/${target}/release/shardveil" dist/pkg/
             cp "target/${target}/release/shardveil-s3" dist/pkg/
+            cp -R dist/completions dist/pkg/completions
             cp install.sh README.md LICENSE dist/pkg/
             tar -czf "dist/${archive}" -C dist/pkg .
           done
@@ -178,15 +215,21 @@ jobs:
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc --bins
           cargo build --release --locked --target aarch64-pc-windows-msvc --bins
-      - name: Smoke test Windows x86_64 binaries
+      - name: Smoke test binaries & pre-generate shell completions
         shell: pwsh
         run: |
-          .\target\x86_64-pc-windows-msvc\release\shardveil.exe --version
-          .\target\x86_64-pc-windows-msvc\release\shardveil-s3.exe --version
-      - name: Package Windows zips
+          New-Item -ItemType Directory -Force -Path dist\completions | Out-Null
+          foreach ($bin in @("shardveil", "shardveil-s3")) {
+            $exe = ".\target\x86_64-pc-windows-msvc\release\$bin.exe"
+            & $exe --version
+            & $exe completions bash --out "dist\completions\$bin.bash"
+            & $exe completions zsh --out "dist\completions\_$bin"
+            & $exe completions fish --out "dist\completions\$bin.fish"
+            & $exe completions powershell --out "dist\completions\_$bin.ps1"
+          }
+      - name: Package Windows zips (with bundled completions)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
           $targets = @(
             @{ Target = "x86_64-pc-windows-msvc";  Archive = "shardveil-windows-x86_64.zip" },
             @{ Target = "aarch64-pc-windows-msvc"; Archive = "shardveil-windows-aarch64.zip" }
@@ -196,9 +239,19 @@ jobs:
             New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
             Copy-Item "target\$($t.Target)\release\shardveil.exe" dist\pkg\
             Copy-Item "target\$($t.Target)\release\shardveil-s3.exe" dist\pkg\
+            Copy-Item -Recurse dist\completions dist\pkg\completions
             Copy-Item install.ps1, README.md, LICENSE dist\pkg\
             Compress-Archive -Path dist\pkg\* -DestinationPath "dist\$($t.Archive)" -Force
           }
+      - name: Verify install.ps1 end-to-end with packaged zip & default completions
+        shell: pwsh
+        run: |
+          $testDir = Join-Path $env:RUNNER_TEMP "sv-win-inst"
+          .\install.ps1 -LocalArchive "dist\shardveil-windows-x86_64.zip" -InstallDir $testDir
+          & (Join-Path $testDir "shardveil.exe") --version
+          & (Join-Path $testDir "shardveil-s3.exe") --version
+          if (-not (Test-Path (Join-Path $testDir "completions\_shardveil.ps1"))) { throw "missing shardveil completion" }
+          if (-not (Test-Path (Join-Path $testDir "completions\_shardveil-s3.ps1"))) { throw "missing shardveil-s3 completion" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-all
@@ -208,7 +261,7 @@ jobs:
 
   verify-artifacts:
     name: Verify Multi-Platform Artifacts & SHA256SUMS
-    needs: [lint-and-e2e, build-linux, build-macos, build-windows]
+    needs: [lint-and-e2e, docs-site, build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -239,6 +239,7 @@ mod tests {
         base_opts.pacing = PacingConfig::instant();
         base_opts.geometry = ShardGeometry {
             real_shards: 8,
+            rs_parity_shards: 0,
             decoy_shards: 4,
             stripe_size: 64,
             min_shard_quantum: 512,
@@ -458,5 +459,127 @@ mod tests {
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn multi_bucket_reed_solomon_cloud_outage_failover() {
+        use shardveil_core::routing::{BucketRouter, BucketTarget, RoutingPolicy};
+
+        // Spin up 3 independent S3 relay servers simulating 3 separate cloud providers (AWS, R2, MinIO)
+        async fn spawn_cloud(bucket: &str) -> (S3Client, tokio::task::JoinHandle<()>) {
+            let store = Arc::new(S3Store::in_memory());
+            let mut creds = HashMap::new();
+            creds.insert("AKIA_TEST".to_string(), "SECRET_TEST_KEY".to_string());
+            let router = ServerBuilder {
+                store,
+                credentials: creds,
+                virtual_host_domain: None,
+                allow_anonymous: false,
+            }
+            .build_router();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let s3 = make_client(addr, bucket);
+            s3.create_bucket().await.unwrap();
+            (s3, handle)
+        }
+
+        let (cloud_a, handle_a) = spawn_cloud("cloud-aws").await;
+        let (cloud_b, handle_b) = spawn_cloud("cloud-r2").await;
+        let (cloud_c, handle_c) = spawn_cloud("cloud-minio").await;
+
+        let router = BucketRouter::new(
+            vec![
+                BucketTarget {
+                    name: "aws".into(),
+                    s3: cloud_a.clone(),
+                    weight: 1,
+                    mirror_idex: true,
+                },
+                BucketTarget {
+                    name: "r2".into(),
+                    s3: cloud_b.clone(),
+                    weight: 1,
+                    mirror_idex: true,
+                },
+                BucketTarget {
+                    name: "minio".into(),
+                    s3: cloud_c.clone(),
+                    weight: 1,
+                    mirror_idex: true,
+                },
+            ],
+            RoutingPolicy::KeyedSpread,
+        )
+        .unwrap();
+
+        let alice = IdentityKeyPair::from_master_seed([0xC1; 32]);
+        let bob = IdentityKeyPair::from_master_seed([0xD2; 32]);
+
+        let mut opts = ChannelOptions::new("tri-cloud-ha", "ha/v1");
+        opts.pacing = PacingConfig::instant();
+        opts.geometry = ShardGeometry {
+            real_shards: 8,
+            rs_parity_shards: 4,
+            decoy_shards: 4,
+            stripe_size: 64,
+            min_shard_quantum: 512,
+        };
+
+        let alice_ch = ShardVeilChannel::new_multi_bucket(
+            router.clone(),
+            alice.clone(),
+            bob.public(),
+            opts.clone(),
+        )
+        .unwrap();
+        let bob_ch = ShardVeilChannel::new_multi_bucket(router, bob, alice.public(), opts).unwrap();
+
+        let payload = b"multi-cloud reed-solomon survival test payload across 3 providers";
+        let receipt = alice_ch
+            .send(MessageKind::Text, payload, vec![])
+            .await
+            .unwrap();
+        assert_eq!(receipt.total_shards_sent, 16); // 8 real + 4 RS + 4 decoy
+        assert_eq!(receipt.buckets_used, 3);
+        assert_eq!(receipt.idex_mirrors_written, 3);
+
+        // Verify horizontal spread: each bucket holds 5..6 shards (+ 1 .idex) -> NO single cloud holds >= 8!
+        for (label, s3) in [("aws", &cloud_a), ("r2", &cloud_b), ("minio", &cloud_c)] {
+            let objs = s3
+                .list_objects_v2(Some("ha/v1/"), None, Some(100), None)
+                .await
+                .unwrap();
+            let shard_cnt = objs
+                .objects
+                .iter()
+                .filter(|o| !o.key.ends_with(".idex"))
+                .count();
+            assert!(
+                (5..=6).contains(&shard_cnt),
+                "cloud {label} should hold 5 or 6 shards, got {shard_cnt}"
+            );
+        }
+
+        // Simulate TOTAL PRIMARY CLOUD OUTAGE: abort cloud_a (primary holding .idex + 5..6 shards)!
+        handle_a.abort();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // Bob MUST transparently fail over `.idex` to mirror (r2/minio) AND reconstruct lost shards via Reed-Solomon!
+        let (received, cursor, _, _) = bob_ch.receive_since(0, None).await.unwrap();
+        assert_eq!(cursor, 1);
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].message.body, payload);
+        assert!(received[0].missing_or_corrupt > 0);
+
+        // Simulate SECOND CLOUD OUTAGE (2 of 3 clouds down -> only 4 coded shards remain < K=8) -> MUST FAIL cleanly!
+        handle_b.abort();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(bob_ch.receive_since(0, None).await.is_err());
+
+        handle_c.abort();
     }
 }

@@ -1,0 +1,47 @@
+{
+  "generatedAt": "2026-12-11T06:01:59.093Z",
+  "pages": [
+    {
+      "group": "快速入门",
+      "slug": "quickstart",
+      "route": "/guide/quickstart",
+      "title": "快速开始与一键安装",
+      "source": "docs/QUICKSTART.md"
+    },
+    {
+      "group": "快速入门",
+      "slug": "cli-reference",
+      "route": "/guide/cli-reference",
+      "title": "CLI 命令与 Shell 补全",
+      "source": "docs/CLI_REFERENCE.md"
+    },
+    {
+      "group": "核心协议与密码学",
+      "slug": "architecture",
+      "route": "/guide/architecture",
+      "title": "系统架构与威胁模型",
+      "source": "docs/ARCHITECTURE.md"
+    },
+    {
+      "group": "核心协议与密码学",
+      "slug": "protocol",
+      "route": "/guide/protocol",
+      "title": "线缆与加密协议规范 (v1)",
+      "source": "docs/PROTOCOL.md"
+    },
+    {
+      "group": "核心协议与密码学",
+      "slug": "reed-solomon-multibucket",
+      "route": "/guide/reed-solomon-multibucket",
+      "title": "Reed-Solomon 与多云多桶路由",
+      "source": "docs/REED_SOLOMON_AND_MULTIBUCKET.md"
+    },
+    {
+      "group": "服务端与部署",
+      "slug": "s3-server",
+      "route": "/guide/s3-server",
+      "title": "shardveil-s3 协议服务端",
+      "source": "docs/S3_SERVER.md"
+    }
+  ]
+}

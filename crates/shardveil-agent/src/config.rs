@@ -1,4 +1,5 @@
-//! Persistent local identity, channel profiles, and `.idex` cursor store (`~/.config/shardveil`).
+//! Persistent local identity, channel profiles (including multi-bucket & RS configs),
+//! and `.idex` cursor store (`~/.config/shardveil` or `%APPDATA%\shardveil`).
 
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose};
@@ -7,6 +8,7 @@ use shardveil_core::codebook::Codebook;
 use shardveil_core::identity::{IdentityKeyPair, PublicIdentity};
 use shardveil_core::idex::IdexMagic;
 use shardveil_core::pacing::{PacingConfig, PacingProfile};
+use shardveil_core::routing::{BucketRouter, BucketTarget, RoutingPolicy};
 use shardveil_core::s3_client::{S3Client, S3Config};
 use shardveil_core::shard::ShardGeometry;
 use shardveil_core::transport::{ChannelOptions, ShardVeilChannel};
@@ -19,6 +21,23 @@ pub struct StoredIdentity {
     pub master_seed_b64: String,
     pub public_line: String,
     pub fingerprint: String,
+}
+
+/// Secondary cloud S3 bucket attached to a channel for horizontal shard routing & `.idex` mirroring.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtraBucketProfile {
+    pub label: String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    pub access_key: String,
+    pub secret_key: String,
+    #[serde(default = "default_true")]
+    pub force_path_style: bool,
+    #[serde(default = "default_weight")]
+    pub weight: u32,
+    #[serde(default = "default_true")]
+    pub mirror_idex: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +61,8 @@ pub struct ChannelProfile {
     pub codebook_path: Option<String>,
     #[serde(default = "default_real")]
     pub real_shards: u16,
+    #[serde(default)]
+    pub rs_parity_shards: u16,
     #[serde(default = "default_decoy")]
     pub decoy_shards: u16,
     #[serde(default = "default_stripe")]
@@ -53,11 +74,18 @@ pub struct ChannelProfile {
     #[serde(default = "default_pacing")]
     pub pacing: PacingProfile,
     #[serde(default)]
+    pub routing_policy: RoutingPolicy,
+    #[serde(default)]
+    pub extra_buckets: Vec<ExtraBucketProfile>,
+    #[serde(default)]
     pub prune_old_epochs: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+fn default_weight() -> u32 {
+    1
 }
 fn default_real() -> u16 {
     8
@@ -205,7 +233,7 @@ pub fn save_cursor(channel_name: &str, cursor: ChannelCursor) -> Result<()> {
     write_secret_json(&path, &file)
 }
 
-/// Construct a live `ShardVeilChannel` from a saved `ChannelProfile` with optional overrides.
+/// Construct a live single- or multi-bucket `ShardVeilChannel` from a saved `ChannelProfile`.
 pub fn open_channel_from_profile(
     profile: &ChannelProfile,
     local: IdentityKeyPair,
@@ -234,7 +262,7 @@ pub fn open_channel_from_profile(
         _ => Arc::new(Codebook::builtin()),
     };
 
-    let s3 = S3Client::new(S3Config {
+    let primary_s3 = S3Client::new(S3Config {
         endpoint: profile.endpoint.clone(),
         bucket: profile.bucket.clone(),
         region: profile.region.clone(),
@@ -245,12 +273,41 @@ pub fn open_channel_from_profile(
         multipart_part_size: 5 * 1024 * 1024,
     })?;
 
+    let mut targets = vec![BucketTarget {
+        name: format!("primary:{}", profile.bucket),
+        s3: primary_s3,
+        weight: 1,
+        mirror_idex: true,
+    }];
+
+    for eb in &profile.extra_buckets {
+        let s3 = S3Client::new(S3Config {
+            endpoint: eb.endpoint.clone(),
+            bucket: eb.bucket.clone(),
+            region: eb.region.clone(),
+            access_key: eb.access_key.clone(),
+            secret_key: eb.secret_key.clone(),
+            force_path_style: eb.force_path_style,
+            multipart_threshold: 5 * 1024 * 1024,
+            multipart_part_size: 5 * 1024 * 1024,
+        })?;
+        targets.push(BucketTarget {
+            name: eb.label.clone(),
+            s3,
+            weight: eb.weight.max(1),
+            mirror_idex: eb.mirror_idex,
+        });
+    }
+
+    let router = BucketRouter::new(targets, profile.routing_policy)?;
+
     let ns = namespace_override.unwrap_or_else(|| profile.namespace.clone());
     let mut opts = ChannelOptions::new(&profile.channel_id, ns);
     opts.psk = psk;
     opts.codebook = codebook;
     opts.geometry = ShardGeometry {
         real_shards: profile.real_shards,
+        rs_parity_shards: profile.rs_parity_shards,
         decoy_shards: profile.decoy_shards,
         stripe_size: profile.stripe_size,
         min_shard_quantum: profile.min_shard_quantum,
@@ -259,7 +316,7 @@ pub fn open_channel_from_profile(
     opts.pacing = pacing_override.unwrap_or_else(|| profile.pacing.into_config());
     opts.prune_old_epochs = profile.prune_old_epochs;
 
-    ShardVeilChannel::new(s3, local, peer, opts)
+    ShardVeilChannel::new_multi_bucket(router, local, peer, opts)
 }
 
 fn load_channels_file() -> Result<ChannelsFile> {

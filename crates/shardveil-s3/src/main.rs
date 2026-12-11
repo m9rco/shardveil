@@ -1,10 +1,12 @@
 //! `shardveil-s3` — Zero-Knowledge S3-Compatible HTTP Relay Server CLI.
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
 use shardveil_s3::ServerBuilder;
 use shardveil_s3::store::S3Store;
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +21,9 @@ use tracing::{info, warn};
     about = "Zero-knowledge S3-compatible HTTP relay server for ShardVeil (full SigV4, multipart, CAS .idex)."
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<S3Subcommand>,
+
     /// Listen address (`127.0.0.1:9000` recommended behind nginx/Caddy TLS).
     #[arg(long, env = "SHARDVEIL_S3_LISTEN", default_value = "127.0.0.1:9000")]
     listen: SocketAddr,
@@ -35,9 +40,9 @@ struct Cli {
     #[arg(long, env = "SHARDVEIL_S3_ACCESS_KEY", default_value = "shardveil")]
     access_key: String,
 
-    /// AWS SigV4 Secret Access Key.
+    /// AWS SigV4 Secret Access Key (required unless --dev-allow-anonymous or `completions` subcommand).
     #[arg(long, env = "SHARDVEIL_S3_SECRET_KEY")]
-    secret_key: String,
+    secret_key: Option<String>,
 
     /// Additional credentials in `ACCESS_KEY:SECRET_KEY` format (repeatable).
     #[arg(long = "credential", value_name = "AK:SK")]
@@ -60,8 +65,41 @@ struct Cli {
     dev_allow_anonymous: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum S3Subcommand {
+    /// Generate shell completion scripts for `shardveil-s3` (bash, zsh, fish, powershell, elvish).
+    Completions {
+        /// Target shell.
+        shell: Shell,
+        /// Optional output file path (defaults to stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    if let Some(S3Subcommand::Completions { shell, out }) = cli.command {
+        let mut cmd = Cli::command();
+        let mut buf = Vec::new();
+        generate(shell, &mut cmd, "shardveil-s3", &mut buf);
+        match out {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, &buf)?;
+            }
+            None => {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&buf)?;
+            }
+        }
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -69,7 +107,20 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
+    let mut credentials = HashMap::new();
+    if let Some(sk) = cli.secret_key {
+        credentials.insert(cli.access_key.clone(), sk);
+    } else if !cli.dev_allow_anonymous {
+        anyhow::bail!(
+            "--secret-key (or SHARDVEIL_S3_SECRET_KEY) is required unless --dev-allow-anonymous is set"
+        );
+    }
+    for pair in &cli.extra_credentials {
+        let (ak, sk) = pair
+            .split_once(':')
+            .context("--credential must be formatted as ACCESS_KEY:SECRET_KEY")?;
+        credentials.insert(ak.to_string(), sk.to_string());
+    }
 
     let store = if cli.ephemeral {
         info!("Starting shardveil-s3 in EPHEMERAL RAM-only zero-trace mode");
@@ -87,15 +138,6 @@ async fn main() -> Result<()> {
             anyhow::anyhow!("failed to auto-create bucket '{bucket}': {}", e.message)
         })?;
         info!(bucket = %bucket, "Bucket ready");
-    }
-
-    let mut credentials = HashMap::new();
-    credentials.insert(cli.access_key.clone(), cli.secret_key.clone());
-    for pair in &cli.extra_credentials {
-        let (ak, sk) = pair
-            .split_once(':')
-            .context("--credential must be formatted as ACCESS_KEY:SECRET_KEY")?;
-        credentials.insert(ak.to_string(), sk.to_string());
     }
 
     if cli.dev_allow_anonymous {

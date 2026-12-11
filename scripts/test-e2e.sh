@@ -21,13 +21,65 @@ cleanup() {
 }
 trap cleanup EXIT
 
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+wait_s3() {
+  local url="$1"
+  for _ in $(seq 1 40); do
+    if curl -fsS "${url}/_shardveil/healthz" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "ERROR: shardveil-s3 at ${url} did not become healthy" >&2
+  return 1
+}
+
+echo "==> [1/7] Testing shell completion generation & default install.sh completion installation..."
+PKG_DIR="$TMP_DIR/pkg"
+mkdir -p "$PKG_DIR/completions"
+cp "$AGENT_BIN" "$S3_BIN" "$PKG_DIR/"
+for bin in shardveil shardveil-s3; do
+  "$PKG_DIR/$bin" completions bash --out "$PKG_DIR/completions/${bin}.bash"
+  "$PKG_DIR/$bin" completions zsh --out "$PKG_DIR/completions/_${bin}"
+  "$PKG_DIR/$bin" completions fish --out "$PKG_DIR/completions/${bin}.fish"
+  "$PKG_DIR/$bin" completions powershell --out "$PKG_DIR/completions/_${bin}.ps1"
+  test -s "$PKG_DIR/completions/${bin}.bash"
+  test -s "$PKG_DIR/completions/_${bin}"
+  test -s "$PKG_DIR/completions/${bin}.fish"
+  test -s "$PKG_DIR/completions/_${bin}.ps1"
+done
+tar -czf "$TMP_DIR/local-bundle.tar.gz" -C "$PKG_DIR" .
+
+INST_HOME="$TMP_DIR/inst-home"
+INST_PREFIX="$TMP_DIR/inst-prefix"
+mkdir -p "$INST_HOME"
+HOME="$INST_HOME" XDG_DATA_HOME="$INST_HOME/.local/share" XDG_CONFIG_HOME="$INST_HOME/.config" \
+  ./install.sh --local-archive "$TMP_DIR/local-bundle.tar.gz" --prefix "$INST_PREFIX" >/dev/null
+
+test -x "$INST_PREFIX/bin/shardveil"
+test -x "$INST_PREFIX/bin/shardveil-s3"
+test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil"
+test -s "$INST_HOME/.local/share/bash-completion/completions/shardveil-s3"
+test -s "$INST_HOME/.zfunc/_shardveil"
+test -s "$INST_HOME/.zfunc/_shardveil-s3"
+test -s "$INST_HOME/.config/fish/completions/shardveil.fish"
+test -s "$INST_HOME/.config/fish/completions/shardveil-s3.fish"
+echo "    [OK] Both binaries + bash/zsh/fish/powershell completions installed cleanly by default!"
+
 S3_PORT=19042
 S3_ENDPOINT="http://127.0.0.1:${S3_PORT}"
 S3_AK="AKIA_E2E_SHARDVEIL"
 S3_SK="SECRET_E2E_SHARDVEIL_KEY_2026"
 S3_BUCKET="telemetry-e2e"
 
-echo "==> Starting shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
+echo "==> [2/7] Starting primary shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
 "$S3_BIN" \
   --listen "127.0.0.1:${S3_PORT}" \
   --data-dir "$TMP_DIR/s3-data" \
@@ -36,20 +88,12 @@ echo "==> Starting shardveil-s3 zero-knowledge S3 relay on ${S3_ENDPOINT}..."
   --bucket "$S3_BUCKET" \
   >"$TMP_DIR/s3.log" 2>&1 &
 PIDS+=($!)
-
-for _ in $(seq 1 30); do
-  if curl -fsS "${S3_ENDPOINT}/_shardveil/healthz" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.2
-done
-curl -fsS "${S3_ENDPOINT}/_shardveil/healthz" | grep -q "ok"
+wait_s3 "$S3_ENDPOINT"
 
 ALICE_CFG="$TMP_DIR/alice-cfg"
 BOB_CFG="$TMP_DIR/bob-cfg"
 mkdir -p "$ALICE_CFG" "$BOB_CFG"
 
-echo "==> Initializing Alice & Bob Ed25519+X25519 identities..."
 ALICE_OUT="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" init)"
 BOB_OUT="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" init)"
 
@@ -58,10 +102,6 @@ ALICE_PUB="$(echo "$ALICE_OUT" | awk -F' : ' '/Public Line/{print $2}')"
 BOB_PIN="$(echo "$BOB_OUT" | awk -F' : ' '/Fingerprint/{print $2}')"
 BOB_PUB="$(echo "$BOB_OUT" | awk -F' : ' '/Public Line/{print $2}')"
 
-echo "    Alice pin: $ALICE_PIN"
-echo "    Bob   pin: $BOB_PIN"
-
-echo "==> Configuring paired channel on Alice & importing via shardveil:// URI on Bob..."
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add ops \
   --endpoint "$S3_ENDPOINT" \
   --bucket "$S3_BUCKET" \
@@ -71,19 +111,17 @@ SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add ops \
   --peer "$BOB_PUB" \
   --pin "$BOB_PIN" \
   --psk "e2e-hybrid-psk-2026" \
-  --pacing performance
+  --pacing performance >/dev/null
 
 PAIR_URI="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel uri ops)"
-echo "    Exported pairing URI: ${PAIR_URI:0:60}..."
-
 SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" channel add ops \
   --uri "$PAIR_URI" \
   --access-key "$S3_AK" \
   --secret-key "$S3_SK" \
   --namespace "edge/v2" \
-  --pacing balanced
+  --pacing balanced >/dev/null
 
-echo "==> Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
+echo "==> [3/7] Testing smooth migration across ALL 5 .idex magic headers (IDEX1 -> U5SV1 -> IDX5A -> SV5MP -> U5S2C)..."
 for magic in IDEX1 U5SV1 IDX5A SV5MP U5S2C; do
   RECEIPT="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops "hello-under-${magic}" --magic "$magic" --note "step-${magic}" --json)"
   echo "$RECEIPT" | grep -q "\"idex_magic\":\"${magic}\""
@@ -99,20 +137,11 @@ for magic in IDEX1 U5SV1 IDX5A SV5MP U5S2C; do
   echo "    [OK] Magic ${magic}: 8 real + 4 decoy = 12 (N-1) shards verified!"
 done
 
-echo "==> Inspecting live .idex atomic pointer..."
 INSP="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" inspect ops)"
 echo "$INSP" | grep -q "5-Byte Magic    : U5S2C"
-echo "$INSP" | grep -q "8 real + 4 decoy = 12 (N-1), N=13"
+echo "$INSP" | grep -q "8 real + 0 rs + 4 decoy = 12 (N-1), N=13"
 
-hash_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
-
-echo "==> Testing encrypted file drop with BLAKE3 verification..."
+echo "==> [4/7] Testing encrypted file drop with BLAKE3 verification..."
 dd if=/dev/urandom of="$TMP_DIR/sample.bin" bs=1024 count=24 2>/dev/null
 ORIG_HASH="$(hash_file "$TMP_DIR/sample.bin")"
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send ops --file "$TMP_DIR/sample.bin" >/dev/null
@@ -125,7 +154,7 @@ if [ "$ORIG_HASH" != "$RECV_HASH" ]; then
 fi
 echo "    [OK] Encrypted 24 KiB file round-trip checksum matched."
 
-echo "==> Testing custom bijective codebook generation & channel..."
+echo "==> [5/7] Testing custom bijective codebook generation & channel..."
 CUSTOM_CB="$TMP_DIR/custom-cb.json"
 "$AGENT_BIN" codebook generate --name "e2e-custom-dict" --out "$CUSTOM_CB" >/dev/null
 SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" channel add custom \
@@ -140,7 +169,50 @@ SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send custom "custom-dictionary-se
 SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv custom | grep -q "custom-dictionary-secret"
 echo "    [OK] Custom hybrid assembly codebook verified."
 
-echo "==> Testing live E2E TCP-over-S3 covert tunnel..."
+echo "==> [6/7] Testing 3-Cloud Multi-Bucket Horizontal Routing + Reed-Solomon(8+4) Live Cloud Outage Failover..."
+C1_PORT=19051
+C2_PORT=19052
+C3_PORT=19053
+"$S3_BIN" --listen "127.0.0.1:${C1_PORT}" --ephemeral --access-key AK1 --secret-key SK1 --bucket aws-sim >"$TMP_DIR/c1.log" 2>&1 &
+C1_PID=$!
+PIDS+=($C1_PID)
+"$S3_BIN" --listen "127.0.0.1:${C2_PORT}" --ephemeral --access-key AK2 --secret-key SK2 --bucket r2-sim >"$TMP_DIR/c2.log" 2>&1 &
+PIDS+=($!)
+"$S3_BIN" --listen "127.0.0.1:${C3_PORT}" --ephemeral --access-key AK3 --secret-key SK3 --bucket minio-sim >"$TMP_DIR/c3.log" 2>&1 &
+PIDS+=($!)
+wait_s3 "http://127.0.0.1:${C1_PORT}"
+wait_s3 "http://127.0.0.1:${C2_PORT}"
+wait_s3 "http://127.0.0.1:${C3_PORT}"
+
+for cfg_pair in "${ALICE_CFG}:${BOB_PUB}" "${BOB_CFG}:${ALICE_PUB}"; do
+  cfg="${cfg_pair%%:*}"
+  peer_pub="${cfg_pair#*:}"
+  SHARDVEIL_CONFIG_DIR="$cfg" "$AGENT_BIN" channel add tricloud \
+    --endpoint "http://127.0.0.1:${C1_PORT}" --bucket aws-sim --access-key AK1 --secret-key SK1 \
+    --namespace "ha/multi" --peer "$peer_pub" \
+    --real-shards 8 --rs-parity 4 --decoy-shards 4 --routing keyed-spread --pacing performance >/dev/null
+  SHARDVEIL_CONFIG_DIR="$cfg" "$AGENT_BIN" channel add-bucket tricloud \
+    --label cf-r2 --endpoint "http://127.0.0.1:${C2_PORT}" --bucket r2-sim --access-key AK2 --secret-key SK2 >/dev/null
+  SHARDVEIL_CONFIG_DIR="$cfg" "$AGENT_BIN" channel add-bucket tricloud \
+    --label minio-eu --endpoint "http://127.0.0.1:${C3_PORT}" --bucket minio-sim --access-key AK3 --secret-key SK3 >/dev/null
+done
+
+MC_RECEIPT="$(SHARDVEIL_CONFIG_DIR="$ALICE_CFG" "$AGENT_BIN" send tricloud "survives-entire-cloud-outage" --json)"
+echo "$MC_RECEIPT" | grep -q '"total_shards_sent":16'
+echo "$MC_RECEIPT" | grep -q '"rs_parity_shards":4'
+echo "$MC_RECEIPT" | grep -q '"buckets_used":3'
+echo "$MC_RECEIPT" | grep -q '"idex_mirrors_written":3'
+
+echo "    Simulating TOTAL outage of primary cloud bucket (SIGKILL cloud-1 pid=${C1_PID})..."
+kill -9 "$C1_PID" 2>/dev/null || true
+wait "$C1_PID" 2>/dev/null || true
+
+MC_RECV="$(SHARDVEIL_CONFIG_DIR="$BOB_CFG" "$AGENT_BIN" recv tricloud --json)"
+echo "$MC_RECV" | grep -q '"body":"survives-entire-cloud-outage"'
+echo "$MC_RECV" | grep -q '"missing_or_corrupt":4'
+echo "    [OK] Primary S3 cloud killed completely; Bob failed over .idex mirror & healed 4 lost shards via Reed-Solomon!"
+
+echo "==> [7/7] Testing live E2E TCP-over-S3 covert tunnel..."
 ECHO_PORT=19088
 TUNNEL_PORT=19089
 
@@ -183,4 +255,4 @@ if [ "$TUNNEL_REPLY" != "ECHO:shardveil-tcp-over-s3-ok" ]; then
 fi
 echo "    [OK] Live TCP-over-S3 E2E tunnel verified: $TUNNEL_REPLY"
 
-echo "==> All live ShardVeil E2E checks PASSED!"
+echo "==> All 7 live ShardVeil E2E integration suites PASSED!"

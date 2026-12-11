@@ -47,8 +47,8 @@ The S3 relay holds **zero cryptographic keys** for `.idex`, shard schedules, AON
 
 ### 2. MITM Partial-Capture Adversary
 Suppose an adversary intercepts network traffic or compromises a subset of S3 replicas and captures **7 out of 8 real shards** (87.5% of real ciphertext):
-- Because `AONT` transforms the sealed `U5SV1` envelope into $C \| (K_{\text{pkg}} \oplus \text{BLAKE3}(C))$ and stripe-interleaves it with keyed per-round permutations across all 8 real shards, missing even 1 byte prevents computing $\text{BLAKE3}(C)$.
-- Consequently, $K_{\text{pkg}}$ retains full 256-bit entropy and the attacker learns **0 bits** of the `U5SV1` envelope — not even the ephemeral X25519 public key or outer cipher tag.
+- Because `AONT` transforms the sealed `U5SV1` envelope into `C || (K_pkg XOR BLAKE3(C))` and stripe-interleaves it with keyed per-round permutations across all 8 real shards, missing even 1 byte prevents computing `BLAKE3(C)`.
+- Consequently, `K_pkg` retains full 256-bit entropy and the attacker learns **0 bits** of the `U5SV1` envelope — not even the ephemeral X25519 public key or outer cipher tag.
 
 ### 3. Active S3 Tampering & Rollback Adversary
 - **Bit-flip or substitution on any real shard**: Detected at three independent layers — codebook trailer MAC, `.idex` `shard_root_hash` commitment, AONT integrity magic, and `U5SV1` dual-layer AEAD + Ed25519 signature.
